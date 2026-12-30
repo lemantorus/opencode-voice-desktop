@@ -369,10 +369,17 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!capture && uiState.mode !== "transcribing") return;
       animTick += 1;
       const rawRms = capture ? Math.max(0, levelPeak) : 0;
-      levelPeak = 0;
-      rawLevel *= 0.7;
-      const norm = clamp01((rawRms - 0.015) / (0.13 - 0.015));
-      const targetAmp = Math.pow(norm, 0.72);
+      // AudioCaptureHandle.Level fires at ~20 Hz; decay the peak per frame instead
+      // of clearing it so one quiet frame between events does not collapse the wave.
+      levelPeak *= 0.84;
+      rawLevel = rawRms;
+      // Host captures are normalized to full scale: real speech on typical
+      // laptop mics measures ~0.003–0.015 RMS (quiet room ~0.0004), so use a
+      // matching noise floor / speech ceiling rather than web-audio int8 units.
+      const noiseFloor = 0.0009;
+      const maxRms = 0.0115;
+      const norm = clamp01((rawRms - noiseFloor) / (maxRms - noiseFloor));
+      const targetAmp = Math.pow(norm, 0.55);
       const attack = 0.38;
       const release = 0.09;
       const k = targetAmp > levelValue ? attack : release;
