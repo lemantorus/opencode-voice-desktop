@@ -275,7 +275,6 @@ module.exports = plugin.defineWindow((ctx) => {
   /** @type {any} */ let draftContribution = null;
   /** @type {any} */ let headerContribution = null;
   /** @type {any} */ let toolbarContribution = null;
-  let toolbarSig = null;
   let toolbarSlotEnabled = false;
   /** @type {any} */ let composerBeforeContribution = null;
   /** @type {any} */ let settingsContribution = null;
@@ -316,44 +315,22 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   let toolbarGeneration = 0;
+  // Register the composer toolbar mic once and never withdraw/re-add it:
+  // Desktop 2.7's composer.toolbar host does not re-render contributions reliably,
+  // and replacing the slot on fast state changes (especially cancel) could make
+  // the mic button disappear. Recording state lives in the pill above the composer.
   function registerToolbarSlot() {
-    if (!toolbarSlotEnabled) return;
-    const previous = toolbarContribution;
-    let next = null;
-    toolbarGeneration += 1;
+    if (!toolbarSlotEnabled || toolbarContribution) return;
     try {
-      next = ctx.AddSlot({
-        id: `toolbar-${toolbarGeneration}`,
+      toolbarContribution = ctx.AddSlot({
+        id: "toolbar",
         at: "composer.toolbar",
         order: 20,
         render: (view) => renderToolbarMic(view),
       });
     } catch {
-      next = null;
+      toolbarContribution = null;
     }
-    if (next) {
-      toolbarContribution = next;
-      if (previous && typeof previous.Withdraw === "function") {
-        try {
-          previous.Withdraw();
-        } catch {
-          // ignore
-        }
-      }
-    } else {
-      // Keep the previous button mounted if adding a replacement failed.
-      toolbarContribution = previous;
-    }
-  }
-
-  // Desktop 2.7's composer.toolbar slot does not re-evaluate its render memo on
-  // Contribution.Refresh(), so re-register the slot when its visual state changes.
-  function syncToolbarSlot() {
-    if (!toolbarSlotEnabled) return;
-    const sig = `${currentMode()}|${settings.active}|${settings.shortcut}|${engine.status.stage}`;
-    if (sig === toolbarSig && toolbarContribution) return;
-    toolbarSig = sig;
-    registerToolbarSlot();
   }
 
   function refresh() {
@@ -363,7 +340,6 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch {
       // ignore
     }
-    syncToolbarSlot();
     refreshContributions([
       micPillContribution,
       languagePillContribution,
@@ -1434,10 +1410,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderToolbarMic(view) {
-    return view.Memo("voice-toolbar", `v${version}`, () => {
-      const recording = currentMode() === "recording";
-      return micSurface(view, `voice-toolbar-mic-${recording ? "rec" : "idle"}`, 26, recording);
-    });
+    return micSurface(view, "voice-toolbar-mic", 26, false);
   }
 
   function renderSettings(view) {
@@ -1727,7 +1700,6 @@ module.exports = plugin.defineWindow((ctx) => {
   if (supportsModernSlots) {
     toolbarSlotEnabled = true;
     registerToolbarSlot();
-    toolbarSig = `${currentMode()}|${settings.active}|${settings.shortcut}|${engine.status.stage}`;
     try {
       composerBeforeContribution = ctx.AddSlot({
         id: "before",
