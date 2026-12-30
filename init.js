@@ -1165,7 +1165,7 @@ module.exports = plugin.defineWindow((ctx) => {
           noWrap: true,
         });
     return ui.row(
-      { key: "voice-mobile-bar", w: "full", maxW: 720, h: 56, align: "center", gap: 10, px: 10, py: 0, fill: "#1e1e1e", border: "#303036", borderWidth: 1, radius: 9999 },
+      { key: "voice-mobile-bar", w: "full", h: 56, align: "center", gap: 10, px: 10, py: 0, fill: "#1e1e1e", border: "#303036", borderWidth: 1, radius: 9999 },
       [
         circleButton(view, "voice-cancel-btn", "cancel", t("cancelRecording"), () => cancelRecording(), transcribing),
         ui.box({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center" }, [waveNode]),
