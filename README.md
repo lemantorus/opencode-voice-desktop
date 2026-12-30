@@ -19,9 +19,10 @@ No cloud, no API keys, no audio leaves your machine.
 - **Two interaction modes on the same icon**
   - **Click / toggle** — click to start a continuous recording, click again (or press the shortcut) to stop, transcribe and insert.
   - **Hold to talk** — press and hold the mic icon for ~0.25 s, speak while holding, release to stop and transcribe.
-- **Audio-reactive dotted waveform** — a compact bar above the composer with cancel `×`, elapsed timer, stop button and a 5-row grid of **round colored dots drawn on `ui.canvas`**. The dots are driven by the real microphone level history: while you speak, columns rise and brighten (white centers, violet mid-tones, pink peaks); when it is quiet they gently shimmer. While transcribing the dots flow as a violet-white wave with a spinner. No fake/random wave while live audio is playing.
+- **Braided audio-reactive waveform** — a compact dark pill above the composer with circular **cancel ×**, **stop ■** (inserts transcript into the prompt) and white **send ↑** (transcribes and submits the message) buttons. The center is a canvas rendering of 5 braided sine waves as dense white round dots with a spindle envelope; it is driven by the real microphone RMS (fast attack, soft release): silence collapses to a thin dim line with a tiny shimmer, speech expands the waves to ~70% height and brightens them.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, roughly 30× realtime on a laptop CPU. No GPU required.
-- **Auto language detection — mixed Russian + English** — by default (`Auto (detect)`) the plugin transcribes the clip with every enabled language and combines them: Cyrillic words come from the Russian run, Latin words from the English run, merged by word timestamps. A single recording can therefore contain Russian, English or both in one phrase (*«привет как дела hello how are you»*). You can still pin a single language (`English (US)`, `Русский`, `Українська`) in Settings or with **Voice: Switch language**. English and Russian are enabled by default; Ukrainian is off until you enable it.
+- **73 languages, 38 TinyASR model packs** — add languages from a searchable picker (type `Russ`, `Span`, `Chin`…), remove them with a click on a chip (`Russian ×`), and see the download size for missing model packs. **Download all** shows the total size, lists packs to be fetched from Hugging Face (TinyASR) and renders a live progress bar. Models are shared by all languages in a pack and stored locally.
+- **Auto (detect) with mixed-language speech** — in Auto mode every enabled language is transcribed and native-script words are merged by timestamp, so Russian + English (or other script pairs) can be mixed inside one recording. Pin a single language from Settings or **Voice: Switch language**.
 - **Settings → Voice Input** — active language, enable/disable languages, engine status and **Prepare / retry**.
 - **Command palette & shortcut** — `Ctrl+Shift+M` (`⌘⇧M` on macOS), **Voice: Start / stop dictation**, **Voice: Switch language**, **Voice: Prepare TinyASR**, and **Voice: Settings**.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in the plugin's data directory, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
@@ -83,7 +84,7 @@ While recording, the mic icon in the toolbar turns into a small red stop square.
 
 ### Languages
 
-TinyASR's `en-ru-uk` pack covers English, Russian and Ukrainian. Default enabled: `English (US)` and `Русский`; `Українська` is available but disabled by default. With **Auto (detect)** (the default when more than one language is enabled) each recording is transcribed in every enabled language and the native-script words are merged by timestamp, so Russian and English can be mixed freely inside one utterance; a pure Russian or pure English clip returns the clean full result from that language. You can pin a single language at any time from Settings or **Voice: Switch language**. The active language is persisted in plugin storage and existing settings are migrated to Auto.
+All 38 TinyASR packs (73 languages: English, Russian, Ukrainian, Spanish, Italian, Portuguese, French, German, Chinese, Japanese, Korean, Arabic, Hindi, Turkish, Vietnamese and many more) are in the language catalog. Default enabled: `English (US)` and `Русский` (pack `en-ru-uk`); add any other language from Settings → Voice Input. Packs are ~29–38 MB each; **Download all** shows the total missing size and downloads only missing packs from Hugging Face (TinyASR) with progress. In **Auto (detect)** each recording is transcribed in every enabled language and native-script words are merged by timestamp (Latin words overlapping Cyrillic/CJK/Arabic/etc. are dropped), so Russian + English or other script pairs can be mixed in one utterance. You can pin a single language at any time from Settings or **Voice: Switch language**.
 
 ## Configuration (optional)
 
@@ -132,9 +133,11 @@ Managed files live in the plugin's OpenCode data directory, e.g.:
   - `AddCommand` — toggle, switch language, prepare engine, open settings,
   - services `Audio`, `Composer`, `Process`, `App`, `Store`, `Toast`, `Layout`, `I18n`, `Images`, `Theme`.
 - **`lib/engine.js`** — TinyASR runtime manager: finds or bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, tracks status.
-- **`lib/helper.js`** — embedded Python worker source, line-delimited JSON, returns text plus word timestamps. In `auto` mode it runs all enabled languages, scores transcriptions by target script + length, merges native-script words by timestamp (with Cyrillic preferred over overlapping Latin transliteration) and returns `language: "mixed"` plus alternatives when both scripts are present.
+- **`lib/helper.js`** — embedded Python worker: loads only the TinyASR model packs needed for selected languages (LRU cache), downloads missing packs from Hugging Face with verified gzip and progress events, transcribes each language, and in `auto` mode merges native-script words by timestamp (generic script detection for Cyrillic, Latin, CJK, Hangul, Arabic, Devanagari, Thai, etc.).
+- **`lib/languages.js`** — 73-language catalog mapped to the 38 TinyASR model packs with compressed pack sizes.
 - **`locales/`** — English and Russian interface strings.
 - **`icons/`** — SVG icons (mic, stop, cancel, fallback line/stop icons).
+- Canvas circle buttons are drawn with `Images.FromSvg` on pointer surfaces so cancel/stop/send are true round buttons.
 
 Tested on Linux with OpenCode Desktop `2.7.0` (Rune runtime), including real end-to-end hold-to-talk and click-to-toggle recording. Legacy fallback for Desktop `2.6.x` is implemented but lacks the inline composer slot.
 

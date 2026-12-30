@@ -8,24 +8,19 @@
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
 const { TinyAsrEngine, MODEL_ID, errorText } = require("./lib/engine.js");
+const { PACKS, LANGUAGES, LANGUAGE_BY_CODE, languageByCode, packsForLanguages, formatBytes } = require("./lib/languages.js");
 
 const PLUGIN_ID = "voice-desktop";
 const SETTINGS_PAGE_ID = "settings";
 const DEFAULT_ENABLED = ["en", "ru"];
 
-/** Languages available in the local en-ru-uk TinyASR model. */
-const LANGUAGES = [
-  { code: "en", label: "English (US)", short: "EN", native: "English" },
-  { code: "ru", label: "Русский", short: "RU", native: "Русский" },
-  { code: "uk", label: "Українська", short: "UK", native: "Українська" },
-];
-const LANGUAGE_BY_CODE = new Map(LANGUAGES.map((l) => [l.code, l]));
 const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
-const WAVE_COLS = 30;
+const SETTINGS_VERSION = 3;
 
 function languageInfo(code) {
   if (code === "auto") return AUTO_LANGUAGE;
-  return LANGUAGE_BY_CODE.get(code) || LANGUAGES[0];
+  const entry = languageByCode(code) || LANGUAGES[0];
+  return { code: entry.code, label: entry.label, short: entry.code.toUpperCase(), native: entry.label, pack: entry.pack };
 }
 
 function clamp01(value) {
@@ -34,58 +29,60 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, n));
 }
 
-function mixHexColor(a, b, t) {
-  const parse = (hex) => {
-    const h = String(hex || "#808080").replace("#", "");
-    const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h.slice(0, 6);
-    return [parseInt(full.slice(0, 2), 16) || 0, parseInt(full.slice(2, 4), 16) || 0, parseInt(full.slice(4, 6), 16) || 0];
-  };
-  const ca = parse(a);
-  const cb = parse(b);
+function smoothFade(t) {
   const k = clamp01(t);
-  const c = ca.map((v, i) => Math.round(v + (cb[i] - v) * k));
-  return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+  return k * k * (3 - 2 * k);
 }
 
-function buildDotWave(history, phase, transcribing) {
-  const cols = WAVE_COLS;
-  const rows = 5;
-  const width = 260;
-  const height = 42;
-  const cellW = 8.1;
-  const cellH = 6.6;
-  const offsetX = (width - cols * cellW) / 2 + cellW / 2;
-  const offsetY = (height - rows * cellH) / 2 + cellH / 2;
+// Five continuous braided sine waves drawn as dense white round dots on a canvas.
+// Envelope = sin(pi*t)^2 (spindle shape), edge fade in the first/last 18%, silence
+// collapses the waves into a thin, dim, slightly moving dotted line; voice expands
+// them up to ~70% of the panel height and brightens them with the smoothed level.
+const WAVE_DEFS = [
+  { freq: 1.05, speed: 1.10, phase: 0.0, amp: 0.95, alpha: 0.88, rr: 1.25 },
+  { freq: 1.65, speed: -0.85, phase: 1.7, amp: 0.62, alpha: 0.46, rr: 1.05 },
+  { freq: 2.35, speed: 1.35, phase: 3.4, amp: 0.74, alpha: 0.68, rr: 1.15 },
+  { freq: 3.05, speed: -1.15, phase: 4.9, amp: 0.42, alpha: 0.30, rr: 1.0 },
+  { freq: 0.78, speed: 0.72, phase: 2.6, amp: 0.56, alpha: 0.40, rr: 1.05 },
+];
+
+function buildBraidedWave(phase, level, transcribing) {
+  const width = 340;
+  const height = 44;
+  const centerY = height / 2;
+  const padX = 4;
+  const plotW = width - padX * 2;
+  const points = 96;
   const shapes = [];
-  for (let c = 0; c < cols; c++) {
-    const a = clamp01(history[c] == null ? 0 : history[c]);
-    let lit;
-    if (transcribing) {
-      lit = 0.16 + 0.62 * (0.5 + 0.5 * Math.sin(phase * 0.62 - c * 0.58));
-    } else {
-      const idle = 0.035 + 0.075 * (0.5 + 0.5 * Math.sin(phase * 0.46 - c * 0.36));
-      lit = Math.max(a, idle);
-    }
-    for (let r = 0; r < rows; r++) {
-      const d = Math.abs(r - 2);
-      let intensity;
-      if (transcribing) {
-        intensity = d === 0 ? 0.28 + 0.45 * lit : Math.max(0, lit - (d === 1 ? 0.26 : 0.56)) * 0.95;
-      } else {
-        intensity = d === 0 ? 0.24 + 0.76 * lit : lit - (d === 1 ? 0.17 : 0.5);
-      }
-      if (intensity <= 0.05) continue;
-      const t = clamp01(intensity);
-      const radius = 1.15 + 0.78 * t;
-      let fill;
-      if (t < 0.32) fill = mixHexColor("#404049", "#777792", t / 0.32);
-      else if (t < 0.68) fill = mixHexColor("#777792", "#f2f2f8", (t - 0.32) / 0.36);
-      else fill = mixHexColor("#f2f2f8", d >= 1 ? "#ff6688" : "#ffffff", (t - 0.68) / 0.32);
+  const lv = clamp01(level);
+  const collapse = transcribing ? 0.14 + 0.08 * (0.5 + 0.5 * Math.sin(phase * 0.9)) : 0;
+  const ampScale = transcribing ? collapse : 0.55 + lv * 15.0;
+  const bright = transcribing ? 0.38 + 0.12 * (0.5 + 0.5 * Math.sin(phase * 1.3)) : 0.28 + 0.72 * lv;
+  const tsec = phase * 0.22;
+  for (let wi = 0; wi < WAVE_DEFS.length; wi++) {
+    const wdef = WAVE_DEFS[wi];
+    const speed = transcribing ? wdef.speed * 0.55 : wdef.speed;
+    const ph = wdef.phase + tsec * speed * 2.0;
+    for (let i = 0; i < points; i++) {
+      const t = i / (points - 1);
+      const env = Math.pow(Math.sin(Math.PI * t), 2);
+      const edge = smoothFade(t / 0.18) * smoothFade((1 - t) / 0.18);
+      if (edge <= 0.001) continue;
+      const primary = Math.sin(2 * Math.PI * wdef.freq * t + ph);
+      const secondary = Math.sin(2 * Math.PI * (wdef.freq * 1.72) * t - ph * 0.63 + wdef.phase * 0.7);
+      const local = primary * 0.68 + secondary * 0.32;
+      // micro movement in silence (0.5-1px), full voice up to ~70% height
+      const micro = 0.55 * Math.sin(2 * Math.PI * (0.75 + wi * 0.11) * t + tsec * (1.0 + wi * 0.17) + wi * 1.3);
+      const disp = env * (ampScale * wdef.amp * local + micro * (1 - lv * 0.6));
+      const y = centerY + disp;
+      const alpha = clamp01(wdef.alpha * bright * edge);
+      if (alpha < 0.02) continue;
+      const ahex = Math.round(alpha * 255).toString(16).padStart(2, "0");
       shapes.push({
         kind: "circle",
-        center: [Number((offsetX + c * cellW).toFixed(2)), Number((offsetY + r * cellH).toFixed(2))],
-        radius: Number(radius.toFixed(2)),
-        fill,
+        center: [Number((padX + t * plotW).toFixed(2)), Number(y.toFixed(2))],
+        radius: wdef.rr,
+        fill: "#ffffff" + ahex,
       });
     }
   }
@@ -202,7 +199,7 @@ function normalizeSettings(raw, preferred, migrate) {
   }
   if (migrate && autoAllowed) active = "auto";
   if (active === "auto" && !autoAllowed) active = enabled[0];
-  return { active, enabled, v: 2 };
+  return { active, enabled, v: SETTINGS_VERSION };
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -217,6 +214,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const Console = ctx.GetService("Console");
   const Theme = ctx.GetService("Theme");
   const Images = ctx.GetService("Images");
+  const Commands = ctx.GetService("Commands");
 
   const options = ctx.options || {};
   const platform = ["windows", "macos", "linux"].includes(App.Platform) ? App.Platform : "linux";
@@ -229,11 +227,11 @@ module.exports = plugin.defineWindow((ctx) => {
   const supportsModernSlots = versionAtLeast(App.Version, "2.7.0");
 
   /** @type {StoreValue<{ active: string, enabled: string[] }>} */
-  const settingsStore = Store.Value("settings", { active: "auto", enabled: DEFAULT_ENABLED.slice(), v: 2 });
+  const settingsStore = Store.Value("settings", { active: "auto", enabled: DEFAULT_ENABLED.slice(), v: SETTINGS_VERSION });
   const rawStoredSettings = settingsStore.Get() || {};
-  let settings = normalizeSettings(rawStoredSettings, preferred, rawStoredSettings.v !== 2);
+  let settings = normalizeSettings(rawStoredSettings, preferred, rawStoredSettings.v !== SETTINGS_VERSION);
   if (
-    rawStoredSettings.v !== 2 ||
+    rawStoredSettings.v !== SETTINGS_VERSION ||
     settings.active !== rawStoredSettings.active ||
     settings.enabled.join(",") !== (rawStoredSettings.enabled || []).join(",")
   ) {
@@ -258,8 +256,11 @@ module.exports = plugin.defineWindow((ctx) => {
   let captureStartedAt = 0;
   let levelValue = 0;
   let levelPeak = 0;
-  let ampHistory = new Array(WAVE_COLS).fill(0);
+  let rawLevel = 0;
   /** @type {any} */ let levelUnsub = null;
+  const languageSearch = ctx.CreateEditor("");
+  let downloadState = { running: false, packs: [], index: 0, totalPacks: 0, pack: "", percent: 0, bytes: 0, total: 0, overall: 0, error: "" };
+  let lastProgressRefresh = 0;
   /** @type {any} */ let animTimer = null;
   let animTick = 0;
   /** @type {{ timer: any, holdStarted: boolean, stopOnUp: boolean } | null} */
@@ -307,21 +308,19 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function ensureAnimation() {
     if (animTimer) return;
-    const delay = supportsModernSlots ? 0.065 : 0.085;
+    const delay = supportsModernSlots ? 0.04 : 0.085;
     const step = () => {
       animTimer = null;
       if (!capture && uiState.mode !== "transcribing") return;
       animTick += 1;
-      if (capture) {
-        const raw = Math.max(levelPeak, levelValue * 0.6);
-        const sample = clamp01(Math.pow(Math.max(0, raw) * 5.2, 0.6));
-        levelPeak = 0;
-        levelValue *= 0.82;
-        ampHistory.push(sample);
-      } else {
-        ampHistory.push(0);
-      }
-      while (ampHistory.length > WAVE_COLS) ampHistory.shift();
+      const targetRaw = capture ? clamp01(Math.pow(Math.max(0, levelPeak) * 5.2, 0.6)) : 0;
+      levelPeak = 0;
+      rawLevel *= 0.7;
+      const attack = 0.35;
+      const release = 0.08;
+      const k = targetRaw > levelValue ? attack : release;
+      levelValue += (targetRaw - levelValue) * k;
+      if (levelValue < 0.001) levelValue = 0;
       refreshVisual();
       if (capture || uiState.mode === "transcribing") {
         try {
@@ -406,7 +405,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // ----- settings ------------------------------------------------------------
 
   function saveSettings(next) {
-    settings = normalizeSettings(Object.assign({}, next, { v: 2 }), preferred, false);
+    settings = normalizeSettings(Object.assign({}, next, { v: SETTINGS_VERSION }), preferred, false);
     settingsStore.Set(settings);
     refresh();
   }
@@ -416,6 +415,32 @@ module.exports = plugin.defineWindow((ctx) => {
     if (code === "auto" && settings.enabled.length < 2) return;
     if (settings.active === code) return;
     saveSettings({ active: code, enabled: settings.enabled.slice() });
+  }
+
+  function addLanguage(code) {
+    const lang = languageByCode(code);
+    if (!lang || settings.enabled.includes(code)) return;
+    const enabled = LANGUAGES.map((l) => l.code).filter((c) => c === code || settings.enabled.includes(c));
+    saveSettings({ active: settings.active, enabled });
+    try {
+      languageSearch.SetText("");
+    } catch {
+      // ignore
+    }
+  }
+
+  function removeLanguage(code) {
+    if (!settings.enabled.includes(code)) return;
+    if (settings.enabled.length <= 1) {
+      showToast(t("voice"), t("atLeastOneLanguage"), "default", 4);
+      refresh();
+      return;
+    }
+    const enabled = settings.enabled.filter((c) => c !== code);
+    let active = settings.active;
+    if (enabled.length < 2) active = enabled[0];
+    else if (active !== "auto" && !enabled.includes(active)) active = "auto";
+    saveSettings({ active, enabled });
   }
 
   function cycleLanguage() {
@@ -497,7 +522,7 @@ module.exports = plugin.defineWindow((ctx) => {
       captureStartedAt = Date.now();
       levelValue = 0;
       levelPeak = 0;
-      ampHistory = new Array(WAVE_COLS).fill(0);
+      rawLevel = 0;
       releaseLevel();
       try {
         if (handle.Level && typeof handle.Level.Connect === "function") {
@@ -505,7 +530,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const v = Number(value);
             if (Number.isFinite(v)) {
               const c = clamp01(v);
-              levelValue = Math.max(levelValue, c);
+              rawLevel = c;
               levelPeak = Math.max(levelPeak, c);
             }
           });
@@ -541,7 +566,118 @@ module.exports = plugin.defineWindow((ctx) => {
     refresh();
   }
 
-  async function stopAndTranscribe() {
+  function languageEntries(codes) {
+    return (codes || [])
+      .map((code) => languageByCode(code))
+      .filter(Boolean)
+      .map((l) => ({ code: l.code, pack: l.pack }));
+  }
+
+  function updateDownloadProgress(event) {
+    if (!event || typeof event !== "object") return;
+    const index = Number(event.index) || downloadState.index || 1;
+    const totalPacks = Number(event.total_packs) || downloadState.totalPacks || 1;
+    const percent = clamp01((Number(event.percent) || 0) / 100) * 100;
+    const overall = totalPacks > 0 ? (((index - 1) + percent / 100) / totalPacks) * 100 : percent;
+    downloadState = Object.assign({}, downloadState, {
+      running: true,
+      index,
+      totalPacks,
+      pack: String(event.pack || downloadState.pack || ""),
+      percent,
+      bytes: Number(event.bytes) || 0,
+      total: Number(event.total) || 0,
+      overall: Math.max(0, Math.min(100, overall)),
+    });
+    const now = Date.now();
+    if (now - lastProgressRefresh > 70) {
+      lastProgressRefresh = now;
+      refresh();
+    }
+  }
+
+  async function runDownload(packs, opts) {
+    const list = Array.from(new Set((packs || []).filter((p) => PACKS[p])));
+    if (!list.length) return;
+    const installed = new Set(engine.status.installedPacks || []);
+    const missing = list.filter((p) => !installed.has(p));
+    if (!missing.length) {
+      if (!opts || !opts.silent) showToast(t("voice"), t("allDownloaded"), "default", 3);
+      return;
+    }
+    downloadState = {
+      running: true,
+      packs: missing,
+      index: 0,
+      totalPacks: missing.length,
+      pack: missing[0],
+      percent: 0,
+      bytes: 0,
+      total: PACKS[missing[0]] ? PACKS[missing[0]].size : 0,
+      overall: 0,
+      error: "",
+    };
+    refresh();
+    try {
+      await engine.downloadPacks(missing, updateDownloadProgress);
+      downloadState = Object.assign({}, downloadState, { running: false, overall: 100, percent: 100 });
+      refresh();
+      if (!opts || !opts.silent) showToast(t("voice"), t("downloadDone"), "success", 3);
+    } catch (error) {
+      downloadState = Object.assign({}, downloadState, { running: false, error: errorText(error) });
+      refresh();
+      if (!opts || !opts.silent) showError(t("downloadFailed", { error: errorText(error) }));
+      throw error;
+    }
+  }
+
+  async function ensureModelsFor(language) {
+    const codes = language === "auto" ? settings.enabled.slice() : [language];
+    const packs = packsForLanguages(codes);
+    const installed = new Set(engine.status.installedPacks || []);
+    const missing = packs.filter((p) => !installed.has(p));
+    if (missing.length) {
+      try {
+        await runDownload(missing, { silent: true });
+      } catch {
+        // fall through: helper may still have a cached model or produce a clear error
+      }
+    }
+  }
+
+  function placeTranscript(text, action) {
+    const cleaned = String(text || "").trim();
+    if (!cleaned) return;
+    let current = "";
+    try {
+      current = String(Composer.Text() || "");
+    } catch {
+      current = "";
+    }
+    let next;
+    if (!current.trim()) next = cleaned;
+    else next = current.replace(/\s+$/, "") + " " + cleaned;
+    try {
+      Composer.SetText(next);
+    } catch {
+      Composer.InsertText(cleaned);
+    }
+    try {
+      Composer.Focus();
+    } catch {
+      // ignore
+    }
+    if (action === "send") {
+      try {
+        Commands.Run("prompt.submit");
+      } catch (error) {
+        showError(t("sendFailed", { error: errorText(error) }));
+      }
+    }
+  }
+
+  async function stopAndTranscribe(action) {
+    const sendMode = action === "send";
     const handle = capture;
     capture = null;
     holdCtx = null;
@@ -577,20 +713,16 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       prepareEngine();
       await engine.prepare();
-      const audioB64 = encodeBase64(wav);
       const language = settings.active;
-      const enabledCodes = settings.enabled.slice();
-      const result = await engine.transcribeBase64(audioB64, language, enabledCodes);
+      const entries = languageEntries(language === "auto" ? settings.enabled : settings.enabled.includes(language) ? [language] : settings.enabled);
+      await ensureModelsFor(language === "auto" ? "auto" : language);
+      const audioB64 = encodeBase64(wav);
+      const result = await engine.transcribeBase64(audioB64, language, languageEntries(settings.enabled));
       const text = String((result && result.text) || "").trim();
       if (!text) {
         showToast(t("voice"), t("noSpeech"), "default", 3);
       } else {
-        Composer.InsertText(text);
-        try {
-          Composer.Focus();
-        } catch {
-          // ignore
-        }
+        placeTranscript(text, sendMode ? "send" : "insert");
       }
     } catch (error) {
       showError(t("transcribeError", { error: errorText(error) }));
@@ -664,7 +796,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function stageDetailText() {
     const st = engine.status;
     if (st.stage === "ready") {
-      return t("engineDetail", { model: st.model || MODEL_ID, python: st.pythonVersion || "3.12" });
+      return t("engineDetail", { model: st.model === "multi" ? t("multiPackModel") : st.model || MODEL_ID, python: st.pythonVersion || "3.12" });
     }
     if (st.stage === "checking") return t("engineStageChecking");
     if (st.stage === "installing") return st.detail || t("engineStageInstalling");
@@ -820,69 +952,92 @@ module.exports = plugin.defineWindow((ctx) => {
     });
   }
 
+  function circleIconSrc(kind) {
+    const bg = kind === "send" ? "#f2f2f2" : "#2b2b2f";
+    const fg = kind === "send" ? "#151517" : "#f5f5f5";
+    let icon = "";
+    if (kind === "cancel") {
+      icon = `<path d="M8.2 8.2 15.8 15.8 M15.8 8.2 8.2 15.8" fill="none" stroke="${fg}" stroke-width="1.9" stroke-linecap="round"/>`;
+    } else if (kind === "stop") {
+      icon = `<rect x="9.3" y="9.3" width="5.4" height="5.4" rx="1.1" fill="${fg}"/>`;
+    } else {
+      icon = `<path d="M12 17.6V6.8 M7.2 11.4 12 6.6l4.8 4.8" fill="none" stroke="${fg}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11.4" fill="${bg}"/>${icon}</svg>`;
+    let imageId = null;
+    try {
+      imageId = Images.FromSvg(svg);
+    } catch {
+      imageId = null;
+    }
+    return { imageId: imageId || undefined, svg };
+  }
+
+  function circleButton(view, key, kind, help, onPress, disabled) {
+    const art = circleIconSrc(kind);
+    return ui.surface({
+      key,
+      image: art.imageId,
+      w: 32,
+      h: 32,
+      radius: 16,
+      opacity: disabled ? 0.4 : 1,
+      label: help,
+      help,
+      onPointerUp: view.Handler(() => {
+        if (disabled) return;
+        try {
+          onPress();
+        } catch (error) {
+          showError(errorText(error));
+        }
+      }),
+    });
+  }
+
   function renderRecordingBar(view) {
     const transcribing = currentMode() === "transcribing";
-    const waveLines = waveformLines(animTick, levelValue, transcribing ? "transcribing" : "recording", 24, 2);
     const waveNode = supportsModernSlots
       ? ui.canvas({
           key: "voice-wave-canvas",
-          w: 260,
-          h: 42,
-          viewBox: [260, 42],
-          shapes: buildDotWave(ampHistory, animTick, transcribing),
+          w: 340,
+          h: 44,
+          viewBox: [340, 44],
+          shapes: buildBraidedWave(animTick, levelValue, transcribing),
         })
-      : ui.col({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center", gap: 0 }, [
-          ui.text(waveLines[0], {
-            key: "voice-wave-1",
-            size: 17,
-            lineHeight: 13,
-            mono: true,
-            color: transcribing ? "text-weak" : "text-strong",
-            noWrap: true,
-          }),
-          ui.text(waveLines[1], {
-            key: "voice-wave-2",
-            size: 17,
-            lineHeight: 13,
-            mono: true,
-            color: transcribing ? "text-weak" : "text-strong",
-            noWrap: true,
-          }),
-        ]);
+      : ui.text(waveformText(animTick, levelValue, transcribing ? "transcribing" : "recording", 26), {
+          key: "voice-wave-fallback",
+          size: 18,
+          lineHeight: 18,
+          mono: true,
+          color: transcribing ? "text-weak" : "text-strong",
+          noWrap: true,
+        });
     return ui.row(
-      { key: "voice-mobile-bar", w: "full", maxW: 760, align: "center", gap: 10, px: 12, py: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 16 },
+      { key: "voice-mobile-bar", w: "full", maxW: 720, align: "center", gap: 10, px: 10, py: 6, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 9999 },
       [
-        ui.iconButton({
-          key: "voice-cancel-btn",
-          icon: "x",
-          variant: "ghost",
-          size: "small",
-          label: t("cancelRecording"),
-          help: t("cancelRecording"),
-          onPress: view.Handler(() => cancelRecording()),
-        }),
+        circleButton(view, "voice-cancel-btn", "cancel", t("cancelRecording"), () => cancelRecording(), transcribing),
         ui.box({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center" }, [waveNode]),
-        transcribing
-          ? ui.loader({ key: "voice-transcribing-spin", size: 14 })
-          : ui.text(formatElapsed(Date.now() - captureStartedAt), {
-              key: "voice-timer",
-              size: 12,
-              mono: true,
-              color: "text-weak",
-            }),
-        transcribing
-          ? ui.text(t("transcribingShort"), { key: "voice-transcribing-label", size: 12, color: "text-weak", noWrap: true })
-          : ui.iconButton({
-              key: "voice-stop-btn",
-              icon: "stop",
-              variant: "danger",
-              size: "small",
-              label: t("stopRecording"),
-              help: t("stopHint", { key: shortcutLabel() }),
-              onPress: view.Handler(() => {
-                stopAndTranscribe().catch((error) => showError(errorText(error)));
-              }),
-            }),
+        circleButton(
+          view,
+          "voice-stop-btn",
+          "stop",
+          t("stopRecording"),
+          () => {
+            stopAndTranscribe("insert").catch((error) => showError(errorText(error)));
+          },
+          transcribing,
+        ),
+        circleButton(
+          view,
+          "voice-send-btn",
+          "send",
+          t("sendTranscript"),
+          () => {
+            stopAndTranscribe("send").catch((error) => showError(errorText(error)));
+          },
+          transcribing,
+        ),
       ],
     );
   }
@@ -953,12 +1108,13 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderSettings(view) {
-    return view.Memo("voice-settings", `v${version}`, () => {
+    return view.Memo("voice-settings", `v${version}:${languageSearch.Version()}`, () => {
       const st = engine.status;
-      const enabledSet = new Set(settings.enabled);
+      const enabledList = enabledLanguages();
+      const installedSet = new Set(st.installedPacks || []);
       const options = [
-        { value: "auto", label: t("autoLanguage") },
-        ...enabledLanguages().map((l) => ({ value: l.code, label: l.label })),
+        ...(enabledList.length > 1 ? [{ value: "auto", label: t("autoLanguage") }] : []),
+        ...enabledList.map((l) => ({ value: l.code, label: l.label })),
       ];
       const statusLabel =
         st.stage === "ready"
@@ -969,13 +1125,39 @@ module.exports = plugin.defineWindow((ctx) => {
       const statusColor =
         st.stage === "ready" ? "status-success" : st.stage === "error" ? "status-danger" : "text-strong";
 
+      const query = String(languageSearch.Text() || "").trim().toLowerCase();
+      const already = new Set(settings.enabled);
+      let matches = [];
+      if (query) {
+        const scored = LANGUAGES.filter((l) => !already.has(l.code))
+          .map((l) => {
+            const label = l.label.toLowerCase();
+            const code = l.code.toLowerCase();
+            const pack = l.pack.toLowerCase();
+            let rank = -1;
+            if (label === query || code === query) rank = 0;
+            else if (label.startsWith(query) || code.startsWith(query)) rank = 1;
+            else if (label.includes(query) || code.includes(query)) rank = 2;
+            else if (pack.includes(query)) rank = 3;
+            return { l, rank };
+          })
+          .filter((x) => x.rank >= 0)
+          .sort((a, b) => a.rank - b.rank || a.l.label.localeCompare(b.l.label));
+        matches = scored.slice(0, 12).map((x) => x.l);
+      }
+
+      const selectedPacks = packsForLanguages(settings.enabled);
+      const missingPacks = selectedPacks.filter((pack) => !installedSet.has(pack));
+      const missingBytes = missingPacks.reduce((sum, pack) => sum + (PACKS[pack] ? PACKS[pack].size : 0), 0);
+      const selectedBytes = selectedPacks.reduce((sum, pack) => sum + (PACKS[pack] ? PACKS[pack].size : 0), 0);
+
       const children = [
         ui.col({ key: "voice-settings-active", gap: 8 }, [
           ui.text(t("activeLanguage"), { size: 14, weight: "semibold", color: "text-strong" }),
           ui.text(t("activeLanguageDescription"), { size: 12, color: "text-weak", wrap: true }),
           ui.select({
             key: "voice-settings-active-select",
-            w: 260,
+            w: 300,
             value: settings.active,
             options,
             onChange: view.Handler((event) => setLanguage(event && event.value)),
@@ -985,16 +1167,125 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "voice-settings-languages", gap: 10 }, [
           ui.text(t("languages"), { size: 14, weight: "semibold", color: "text-strong" }),
           ui.text(t("languagesDescription"), { size: 12, color: "text-weak", wrap: true }),
-          ...LANGUAGES.map((language) =>
-            ui.checkbox({
-              key: `voice-lang-${language.code}`,
-              text: language.label,
-              description: language.native !== language.label ? language.native : undefined,
-              checked: enabledSet.has(language.code),
-              disabled: enabledSet.has(language.code) && settings.enabled.length <= 1,
-              onChange: view.Handler((event) => setLanguageEnabled(language.code, Boolean(event && event.checked))),
-            }),
+          ui.row({ key: "voice-settings-chips", gap: 6, wrap: true, align: "center" }, enabledList.map((language) => {
+            const pack = PACKS[language.pack];
+            const installed = installedSet.has(language.pack);
+            return ui.button({
+              key: `voice-chip-${language.code}`,
+              text: `${language.label}  ×`,
+              size: "small",
+              variant: "outline",
+              help: `${language.code} · ${language.pack} · ${pack ? formatBytes(pack.size) : ""}${installed ? " · " + t("downloaded") : ""} · click to remove`,
+              onPress: view.Handler(() => removeLanguage(language.code)),
+            });
+          })),
+          ui.field({
+            key: "voice-settings-search",
+            editor: languageSearch,
+            placeholder: t("searchLanguages"),
+            icon: "search",
+            clearable: query.length > 0,
+          }),
+          ...(query
+            ? matches.length
+              ? matches.map((language) => {
+                  const pack = PACKS[language.pack];
+                  const installed = installedSet.has(language.pack);
+                  return ui.row(
+                    {
+                      key: `voice-match-${language.code}`,
+                      w: "full",
+                      align: "center",
+                      justify: "between",
+                      gap: 8,
+                      px: 8,
+                      py: 6,
+                      radius: 6,
+                      hover: "surface-hover",
+                      cursor: "pointer",
+                      onPress: view.Handler(() => addLanguage(language.code)),
+                    },
+                    [
+                      ui.row({ gap: 8, align: "center", grow: 1, minW: 0 }, [
+                        ui.text(language.label, { size: 13, weight: "medium", color: "text-strong", noWrap: true }),
+                        ui.text(language.code, { size: 11, mono: true, color: "text-weak" }),
+                      ]),
+                      ui.row({ gap: 8, align: "center" }, [
+                        ui.text(
+                          `${language.pack} · ${pack ? formatBytes(pack.size) : ""}${installed ? " · " + t("downloaded") : ""}`,
+                          { size: 11, color: installed ? "status-success" : "text-weak", noWrap: true },
+                        ),
+                        ui.text("+", { size: 15, weight: "semibold", color: "text-strong" }),
+                      ]),
+                    ],
+                  );
+                })
+              : [ui.text(t("noLanguageMatches"), { key: "voice-settings-no-match", size: 12, color: "text-weak" })]
+            : [ui.text(t("searchLanguagesHint", { count: LANGUAGES.length }), { key: "voice-settings-search-hint", size: 11, color: "text-weaker", wrap: true })]),
+        ]),
+        ui.divider({ key: "voice-settings-div-download" }),
+        ui.col({ key: "voice-settings-download", gap: 8 }, [
+          ui.text(t("downloadModels"), { size: 14, weight: "semibold", color: "text-strong" }),
+          ui.text(
+            missingPacks.length
+              ? t("downloadSummary", {
+                  count: missingPacks.length,
+                  size: formatBytes(missingBytes),
+                  packs: missingPacks.join(", "),
+                })
+              : t("downloadAllReady", { size: formatBytes(selectedBytes), count: selectedPacks.length }),
+            { size: 12, color: "text-weak", wrap: true },
           ),
+          ...(missingPacks.length
+            ? [
+                ui.text(t("downloadWarning", { packs: missingPacks.join(", ") }), {
+                  key: "voice-settings-download-warning",
+                  size: 11,
+                  color: "status-warning",
+                  wrap: true,
+                }),
+              ]
+            : []),
+          ...(downloadState.running
+            ? [
+                ui.progressBar({
+                  key: "voice-settings-progress",
+                  value: Math.round(downloadState.overall || 0),
+                  max: 100,
+                  tone: "accent",
+                  height: 6,
+                  label: t("downloadProgressLabel"),
+                }),
+                ui.text(
+                  `${downloadState.pack || ""} · ${Math.round(downloadState.percent || 0)}% · ${formatBytes(downloadState.bytes || 0)} / ${formatBytes(downloadState.total || 0)} · ${downloadState.index || 0}/${downloadState.totalPacks || 0}`,
+                  { key: "voice-settings-progress-text", size: 11, mono: true, color: "text-weak" },
+                ),
+              ]
+            : []),
+          ...(downloadState.error && !downloadState.running
+            ? [ui.text(downloadState.error, { key: "voice-settings-download-error", size: 11, color: "status-danger", wrap: true, selectable: true })]
+            : []),
+          ui.row({ key: "voice-settings-download-actions", gap: 8, align: "center" }, [
+            ui.button({
+              key: "voice-settings-download-btn",
+              text:
+                downloadState.running
+                  ? t("downloadingModels")
+                  : missingPacks.length
+                    ? t("downloadAll", { size: formatBytes(missingBytes) })
+                    : t("downloadAllDone"),
+              size: "small",
+              variant: missingPacks.length && !downloadState.running ? "primary" : "outline",
+              disabled: downloadState.running || !missingPacks.length,
+              onPress: view.Handler(() => {
+                runDownload(missingPacks, { silent: false }).catch(() => {});
+              }),
+            }),
+            ui.text(
+              t("installedPacks", { installed: selectedPacks.filter((p) => installedSet.has(p)).length, total: selectedPacks.length }),
+              { key: "voice-settings-installed-count", size: 11, color: "text-weak" },
+            ),
+          ]),
         ]),
         ui.divider({ key: "voice-settings-div-2" }),
         ui.col({ key: "voice-settings-engine", gap: 8 }, [
@@ -1039,7 +1330,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ];
 
       return ui.col(
-        { key: "voice-settings-root", w: "full", maxW: 720, gap: 16, pb: 24 },
+        { key: "voice-settings-root", w: "full", maxW: 760, gap: 16, pb: 24, scrollY: true },
         children,
       );
     });
@@ -1160,8 +1451,9 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => retryEngine(),
   });
 
-  // Keep localized chrome in sync with the app language.
+  // Keep localized chrome in sync with the app language and language search input.
   I18n.Changed.Connect(() => refresh());
+  languageSearch.Changed.Connect(() => refresh());
 
   ctx.Disposing.Connect(() => {
     holdCtx = null;
