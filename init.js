@@ -170,6 +170,19 @@ function versionAtLeast(current, target) {
   return true;
 }
 
+function packCountText(count, preferred) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  if (preferred === "ru") {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    let word = "пакетов";
+    if (mod10 === 1 && mod100 !== 11) word = "пакет";
+    else if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) word = "пакета";
+    return `${n} ${word}`;
+  }
+  return `${n} ${n === 1 ? "pack" : "packs"}`;
+}
+
 function normalizeShortcut(value) {
   const raw = String(value || "").trim().toLowerCase();
   if (!raw) return "";
@@ -1595,11 +1608,14 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.text(
             missingPacks.length
               ? t("downloadSummary", {
-                  count: missingPacks.length,
+                  packsLabel: packCountText(missingPacks.length, preferred),
                   size: formatBytes(missingBytes),
                   packs: missingPacks.join(", "),
                 })
-              : t("downloadAllReady", { size: formatBytes(selectedBytes), count: selectedPacks.length }),
+              : t("downloadAllReady", {
+                  size: formatBytes(selectedBytes),
+                  packsLabel: packCountText(selectedPacks.length, preferred),
+                }),
             { size: 12, color: "text-weak", wrap: true },
           ),
           ...(missingPacks.length
@@ -1648,7 +1664,11 @@ module.exports = plugin.defineWindow((ctx) => {
               }),
             }),
             ui.text(
-              t("installedPacks", { installed: selectedPacks.filter((p) => installedSet.has(p)).length, total: selectedPacks.length }),
+              t("installedPacks", {
+                installed: selectedPacks.filter((p) => installedSet.has(p)).length,
+                total: selectedPacks.length,
+                packsLabel: packCountText(selectedPacks.length, preferred),
+              }),
               { key: "voice-settings-installed-count", size: 11, color: "text-weak" },
             ),
           ]),
