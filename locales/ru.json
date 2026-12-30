@@ -66,12 +66,20 @@
   "sendTranscript": "Остановить, распознать и отправить",
   "multiPackModel": "мульти-пак",
   "shortcutSection": "Комбинация клавиш",
-  "shortcutDescription": "Текущая комбинация: {{current}}. Введите комбинацию вроде mod+shift+m, alt+m, ctrl+alt+v и нажмите Enter или «Применить». Команда также доступна в палитре команд с этой комбинацией.",
+  "shortcutDescription": "Текущая комбинация: {{current}}. Нажмите на поле выше, зажмите нужную комбинацию (например Alt+M или Ctrl+Shift+M) и нажмите Enter, чтобы сохранить — Esc отменяет.",
   "applyShortcut": "Применить",
   "interactionMode": "Поведение кнопки микрофона",
   "modeBoth": "Удержание или клик (оба режима)",
   "modeToggle": "Клик — начать запись, клик — остановить",
   "modeHold": "Рация: удерживайте кнопку во время речи",
-  "shortcutInvalid": "Неверная комбинация. Используйте модификаторы (mod, ctrl, alt, shift) и клавишу, например mod+shift+m.",
-  "shortcutSaved": "Комбинация сохранена: {{key}}"
+  "shortcutInvalid": "Нужен хотя бы один модификатор (Ctrl/Alt/Shift/Cmd) и клавиша/буква/цифра. Enter — сохранить, Esc — отмена.",
+  "shortcutSaved": "Комбинация сохранена: {{key}}",
+  "shortcutDescription2": "Текущая комбинация: {{current}}",
+  "shortcutClickHint": "нажмите, чтобы изменить",
+  "shortcutEnterHint": "Enter — сохранить · Esc — отмена",
+  "shortcutPressPlaceholder": "Нажмите клавиши…",
+  "shortcutRecorderLabel": "Запись комбинации клавиш",
+  "shortcutRecorderHelp": "Нажмите на поле, затем зажмите нужную комбинацию для диктовки. Enter — сохранить, Esc — отмена.",
+  "shortcutCaptureHelp": "Нажимайте клавиши — комбинация появится выше. Enter сохраняет, Esc отменяет.",
+  "shortcutModifierHint": "Модификатор зажат…"
 }

@@ -278,8 +278,10 @@ module.exports = plugin.defineWindow((ctx) => {
   let rawLevel = 0;
   /** @type {any} */ let levelUnsub = null;
   const languageSearch = ctx.CreateEditor("");
-  const shortcutEditor = ctx.CreateEditor(settings.shortcut || DEFAULT_SHORTCUT);
   let toggleCommandContribution = null;
+  let shortcutCapturing = false;
+  let shortcutDraft = "";
+  let shortcutModPreview = "";
   let downloadState = { running: false, packs: [], index: 0, totalPacks: 0, pack: "", percent: 0, bytes: 0, total: 0, overall: 0, error: "" };
   let lastProgressRefresh = 0;
   let transcribeToken = 0;
@@ -300,25 +302,34 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  let toolbarGeneration = 0;
   function registerToolbarSlot() {
     if (!toolbarSlotEnabled) return;
+    const previous = toolbarContribution;
+    let next = null;
+    toolbarGeneration += 1;
     try {
-      if (toolbarContribution && typeof toolbarContribution.Withdraw === "function") {
-        toolbarContribution.Withdraw();
-      }
-    } catch {
-      // ignore
-    }
-    toolbarContribution = null;
-    try {
-      toolbarContribution = ctx.AddSlot({
-        id: "toolbar",
+      next = ctx.AddSlot({
+        id: `toolbar-${toolbarGeneration}`,
         at: "composer.toolbar",
         order: 20,
         render: (view) => renderToolbarMic(view),
       });
     } catch {
-      toolbarContribution = null;
+      next = null;
+    }
+    if (next) {
+      toolbarContribution = next;
+      if (previous && typeof previous.Withdraw === "function") {
+        try {
+          previous.Withdraw();
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      // Keep the previous button mounted if adding a replacement failed.
+      toolbarContribution = previous;
     }
   }
 
@@ -472,34 +483,175 @@ module.exports = plugin.defineWindow((ctx) => {
     const prevShortcut = settings.shortcut;
     settings = normalizeSettings(Object.assign({}, settings, next, { v: SETTINGS_VERSION }), preferred, false);
     settingsStore.Set(settings);
-    if (settings.shortcut !== prevShortcut) {
-      try {
-        shortcutEditor.SetText(settings.shortcut);
-      } catch {
-        // ignore
-      }
-      registerToggleCommand();
-    }
+    if (settings.shortcut !== prevShortcut) registerToggleCommand();
     refresh();
   }
 
-  function applyShortcutEditor() {
-    const raw = String(shortcutEditor.Text() || "").trim();
-    const normalized = normalizeShortcut(raw);
-    if (!normalized) {
-      showError(t("shortcutInvalid"));
+  const MODIFIER_KEY_NAMES = new Set([
+    "shift", "control", "ctrl", "alt", "option", "altgraph", "meta", "command", "cmd", "super", "os",
+  ]);
+
+  function shortcutKeyToken(rawKey) {
+    const key = String(rawKey || "");
+    const low = key.toLowerCase();
+    if (low === " " || low === "space" || low === "spacebar") return "space";
+    if (low === "enter" || low === "return") return "enter";
+    if (low === "escape" || low === "esc") return "escape";
+    if (low === "backspace") return "backspace";
+    if (low === "delete") return "delete";
+    if (low === "tab") return "tab";
+    if (low === "arrowup" || low === "up") return "up";
+    if (low === "arrowdown" || low === "down") return "down";
+    if (low === "arrowleft" || low === "left") return "left";
+    if (low === "arrowright" || low === "right") return "right";
+    if (low === "pageup") return "pageup";
+    if (low === "pagedown") return "pagedown";
+    if (low === "home") return "home";
+    if (low === "end") return "end";
+    if (key === ",") return "comma";
+    if (key === ".") return "period";
+    if (key === "/") return "slash";
+    if (/^[a-z0-9]$/i.test(key)) return low;
+    if (/^f([1-9]|1[0-2])$/i.test(key)) return low;
+    return "";
+  }
+
+  function shortcutModsFromEvent(event) {
+    const mods = [];
+    const mac = platform === "macos";
+    const primary = mac ? Boolean(event.meta) : Boolean(event.ctrl);
+    if (primary) mods.push("mod");
+    if (mac && event.ctrl) mods.push("ctrl");
+    if (event.alt) mods.push("alt");
+    if (event.shift) mods.push("shift");
+    if (!mac && event.meta) mods.push("super");
+    return mods;
+  }
+
+  function shortcutModsPreviewFromEvent(event) {
+    return shortcutModsFromEvent(event).join("+");
+  }
+
+  function formatModsPreview(modsCsv) {
+    const parts = String(modsCsv || "")
+      .split("+")
+      .filter(Boolean)
+      .map((m) => {
+        if (platform === "macos") return { mod: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧", super: "⌘" }[m] || m;
+        return { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", super: "Win" }[m] || m;
+      });
+    return platform === "macos" ? parts.join("") : parts.join("+");
+  }
+
+  function shortcutPreviewText() {
+    if (shortcutModPreview) return formatModsPreview(shortcutModPreview) + " + …";
+    if (shortcutDraft) {
+      const normalized = normalizeShortcut(shortcutDraft);
+      return normalized ? formatShortcutLabel(normalized, platform) : shortcutDraft.toUpperCase();
+    }
+    return t("shortcutPressPlaceholder");
+  }
+
+  function shortcutRecorderLabel() {
+    if (!shortcutCapturing) return shortcutLabel();
+    return shortcutPreviewText();
+  }
+
+  function escapeSvgText(text) {
+    return String(text || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function shortcutRecorderSvg() {
+    const capturing = shortcutCapturing;
+    const label = capturing ? shortcutRecorderLabel() : shortcutLabel();
+    const hint = capturing ? t("shortcutEnterHint") : t("shortcutClickHint");
+    const bg = capturing ? "#24262d" : "#1e1e1e";
+    const border = capturing ? "#6b8afd" : "#3a3a41";
+    const fg = capturing ? "#ffffff" : "#f0f0f0";
+    const hintColor = capturing ? "#9fb2ff" : "#8b8b93";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="40" viewBox="0 0 420 40"><rect x="1" y="1" width="418" height="38" rx="9" fill="${bg}" stroke="${border}" stroke-width="1.5"/><text x="14" y="25" fill="${fg}" font-family="sans-serif" font-size="13" font-weight="600">${escapeSvgText(label)}</text><text x="406" y="25" text-anchor="end" fill="${hintColor}" font-family="sans-serif" font-size="11">${escapeSvgText(hint)}</text></svg>`;
+    let imageId = null;
+    try {
+      imageId = Images.FromSvg(svg);
+    } catch {
+      imageId = null;
+    }
+    return { imageId, svg };
+  }
+
+  function handleShortcutKeyDown(event) {
+    if (!event || typeof event !== "object") return;
+    const key = String(event.key || "");
+    const low = key.toLowerCase();
+    if (!shortcutCapturing) return;
+    if (MODIFIER_KEY_NAMES.has(low) || low === "shift" || low === "control" || low === "alt" || low === "meta") {
+      shortcutModPreview = shortcutModsPreviewFromEvent(event);
+      refresh();
       return;
     }
-    if (normalized === settings.shortcut) {
-      try {
-        shortcutEditor.SetText(normalized);
-      } catch {
-        // ignore
+    if (low === "escape" && !event.ctrl && !event.alt && !event.meta && !event.shift) {
+      shortcutCapturing = false;
+      shortcutDraft = "";
+      shortcutModPreview = "";
+      refresh();
+      return;
+    }
+    if (low === "enter" || low === "return") {
+      const normalized = normalizeShortcut(shortcutDraft);
+      if (shortcutDraft && !normalized) {
+        showError(t("shortcutInvalid"));
+        refresh();
+        return;
+      }
+      shortcutCapturing = false;
+      shortcutModPreview = "";
+      if (normalized) {
+        const changedShortcut = normalized !== settings.shortcut;
+        shortcutDraft = "";
+        if (changedShortcut) saveSettings({ shortcut: normalized });
+        else refresh();
+        showToast(t("voice"), t("shortcutSaved", { key: formatShortcutLabel(normalized, platform) }), "success", 3);
+      } else {
+        shortcutDraft = "";
+        refresh();
       }
       return;
     }
-    saveSettings({ shortcut: normalized });
-    showToast(t("voice"), t("shortcutSaved", { key: formatShortcutLabel(normalized, platform) }), "success", 3);
+    const token = shortcutKeyToken(key);
+    if (!token) return;
+    const mods = shortcutModsFromEvent(event);
+    if (!mods.length) {
+      shortcutDraft = token;
+      shortcutModPreview = "";
+      refresh();
+      return;
+    }
+    shortcutDraft = mods.concat(token).join("+");
+    shortcutModPreview = "";
+    refresh();
+  }
+
+  function handleShortcutKeyUp(event) {
+    if (!shortcutCapturing || !event || typeof event !== "object") return;
+    const low = String(event.key || "").toLowerCase();
+    if (MODIFIER_KEY_NAMES.has(low)) {
+      const preview = shortcutModsPreviewFromEvent(event);
+      if (preview !== shortcutModPreview) {
+        shortcutModPreview = preview;
+        refresh();
+      }
+    }
+  }
+
+  function beginShortcutCapture() {
+    shortcutCapturing = true;
+    shortcutDraft = "";
+    shortcutModPreview = "";
+    refresh();
   }
 
   function registerToggleCommand() {
@@ -876,6 +1028,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function toggleRecordingSafe() {
+    if (shortcutCapturing) return;
     toggleRecording().catch((error) => showError(errorText(error)));
   }
 
@@ -1267,7 +1420,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderSettings(view) {
-    return view.Memo("voice-settings", `v${version}:${languageSearch.Version()}:${shortcutEditor.Version()}`, () => {
+    return view.Memo("voice-settings", `v${version}:${languageSearch.Version()}`, () => {
       const st = engine.status;
       const enabledList = enabledLanguages();
       const installedSet = new Set(st.installedPacks || []);
@@ -1386,21 +1539,34 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ key: "voice-settings-shortcut-section", gap: 10 }, [
           ui.text(t("shortcutSection"), { size: 14, weight: "semibold", color: "text-strong" }),
           ui.text(t("shortcutDescription", { current: shortcutLabel() }), { size: 12, color: "text-weak", wrap: true }),
-          ui.row({ key: "voice-settings-shortcut-row", gap: 8, align: "center" }, [
-            ui.field({
-              key: "voice-settings-shortcut-field",
-              editor: shortcutEditor,
-              w: 220,
-              placeholder: DEFAULT_SHORTCUT,
-              mono: true,
-              onSubmit: view.Handler(() => applyShortcutEditor()),
-            }),
-            ui.button({
-              key: "voice-settings-shortcut-apply",
-              text: t("applyShortcut"),
-              size: "small",
-              onPress: view.Handler(() => applyShortcutEditor()),
-            }),
+          ui.col({ key: "voice-settings-shortcut-row", gap: 6 }, [
+            (() => {
+              const art = shortcutRecorderSvg();
+              return ui.surface({
+                key: "voice-shortcut-recorder",
+                image: art.imageId || undefined,
+                w: 420,
+                h: 40,
+                radius: 9,
+                focusable: true,
+                captureKeys: true,
+                label: t("shortcutRecorderLabel"),
+                help: t("shortcutRecorderHelp"),
+                onPointerDown: view.Handler(() => beginShortcutCapture()),
+                onKeyDown: view.Handler((event) => handleShortcutKeyDown(event)),
+                onKeyUp: view.Handler((event) => handleShortcutKeyUp(event)),
+              });
+            })(),
+            ...(shortcutCapturing
+              ? [
+                  ui.text(t("shortcutCaptureHelp"), {
+                    key: "voice-settings-shortcut-help",
+                    size: 12,
+                    color: "text-weak",
+                    wrap: true,
+                  }),
+                ]
+              : []),
           ]),
           ui.text(t("interactionMode"), { size: 13, weight: "medium", color: "text-strong", mt: 4 }),
           ui.select({
@@ -1627,7 +1793,6 @@ module.exports = plugin.defineWindow((ctx) => {
   // Keep localized chrome in sync with the app language and language search input.
   I18n.Changed.Connect(() => refresh());
   languageSearch.Changed.Connect(() => refresh());
-  shortcutEditor.Changed.Connect(() => refresh());
 
   ctx.Disposing.Connect(() => {
     holdCtx = null;

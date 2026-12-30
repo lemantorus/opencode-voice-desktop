@@ -66,12 +66,20 @@
   "sendTranscript": "Stop, transcribe and send",
   "multiPackModel": "multi-pack",
   "shortcutSection": "Keyboard shortcut",
-  "shortcutDescription": "Current shortcut: {{current}}. Type a combination like mod+shift+m, alt+m, ctrl+alt+v, then press Enter or Apply. The command is also listed in the command palette with this shortcut.",
+  "shortcutDescription": "Current shortcut: {{current}}. Click the field above, press your key combination (for example Alt+M or Ctrl+Shift+M), then press Enter to save — Esc cancels.",
   "applyShortcut": "Apply shortcut",
   "interactionMode": "Microphone button behavior",
   "modeBoth": "Hold or click (both)",
   "modeToggle": "Click to start, click again to stop",
   "modeHold": "Push to talk (hold while speaking)",
-  "shortcutInvalid": "Invalid shortcut. Use modifiers (mod, ctrl, alt, shift) plus a key, e.g. mod+shift+m.",
-  "shortcutSaved": "Shortcut saved: {{key}}"
+  "shortcutInvalid": "Shortcut needs at least one modifier (Ctrl/Alt/Shift/Cmd) plus a letter, digit or function key. Press Enter to save or Esc to cancel.",
+  "shortcutSaved": "Shortcut saved: {{key}}",
+  "shortcutDescription2": "Current shortcut: {{current}}",
+  "shortcutClickHint": "click to change",
+  "shortcutEnterHint": "Enter to save · Esc cancel",
+  "shortcutPressPlaceholder": "Press shortcut keys…",
+  "shortcutRecorderLabel": "Shortcut recorder",
+  "shortcutRecorderHelp": "Click, then press the key combination you want to use for dictation. Press Enter to save, Esc to cancel.",
+  "shortcutCaptureHelp": "Press the keys now — the combination appears above. Enter saves, Esc cancels.",
+  "shortcutModifierHint": "Modifier held…"
 }
