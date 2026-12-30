@@ -29,59 +29,42 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, n));
 }
 
-function smoothFade(t) {
-  const k = clamp01(t);
-  return k * k * (3 - 2 * k);
-}
-
-// Five continuous braided sine waves drawn as dense white round dots on a canvas.
-// Envelope = sin(pi*t)^2 (spindle shape), edge fade in the first/last 18%, silence
-// collapses the waves into a thin, dim, slightly moving dotted line; voice expands
-// them up to ~70% of the panel height and brightens them with the smoothed level.
+const WAVE_STEP_X = 4.5;
 const WAVE_DEFS = [
-  { freq: 1.05, speed: 1.10, phase: 0.0, amp: 0.95, alpha: 0.88, rr: 1.25 },
-  { freq: 1.65, speed: -0.85, phase: 1.7, amp: 0.62, alpha: 0.46, rr: 1.05 },
-  { freq: 2.35, speed: 1.35, phase: 3.4, amp: 0.74, alpha: 0.68, rr: 1.15 },
-  { freq: 3.05, speed: -1.15, phase: 4.9, amp: 0.42, alpha: 0.30, rr: 1.0 },
-  { freq: 0.78, speed: 0.72, phase: 2.6, amp: 0.56, alpha: 0.40, rr: 1.05 },
+  { freq: 2.2, speed: 2.3, ampMul: 1.0, phase: 0.0, alpha: 0.95, radius: 1.25 },
+  { freq: 2.2, speed: 2.3, ampMul: 1.0, phase: Math.PI, alpha: 0.72, radius: 1.15 },
+  { freq: 2.9, speed: -1.8, ampMul: 0.8, phase: 1.2, alpha: 0.62, radius: 1.1 },
+  { freq: 1.6, speed: -1.1, ampMul: 0.58, phase: 2.5, alpha: 0.42, radius: 1.0 },
+  { freq: 3.4, speed: 1.4, ampMul: 0.45, phase: 4.1, alpha: 0.34, radius: 0.95 },
 ];
 
-function buildBraidedWave(phase, level, transcribing) {
+function buildBraidedWave(sec, level, transcribing) {
   const width = 340;
   const height = 44;
   const centerY = height / 2;
-  const padX = 4;
-  const plotW = width - padX * 2;
-  const points = 96;
+  const maxAmp = height * 0.38;
+  const visualAmp = transcribing ? Math.max(0.025, 0.055 + 0.02 * Math.sin(sec * 2.2)) : Math.max(0.025, clamp01(level));
+  const bright = transcribing ? 0.28 : 0.35 + 0.65 * Math.min(1, Math.max(0, level) * 1.4);
+  const cols = Math.max(2, Math.floor(width / WAVE_STEP_X));
+  const offsetX = (width - (cols - 1) * WAVE_STEP_X) / 2;
   const shapes = [];
-  const lv = clamp01(level);
-  const collapse = transcribing ? 0.14 + 0.08 * (0.5 + 0.5 * Math.sin(phase * 0.9)) : 0;
-  const ampScale = transcribing ? collapse : 0.55 + lv * 15.0;
-  const bright = transcribing ? 0.38 + 0.12 * (0.5 + 0.5 * Math.sin(phase * 1.3)) : 0.28 + 0.72 * lv;
-  const tsec = phase * 0.22;
-  for (let wi = 0; wi < WAVE_DEFS.length; wi++) {
-    const wdef = WAVE_DEFS[wi];
-    const speed = transcribing ? wdef.speed * 0.55 : wdef.speed;
-    const ph = wdef.phase + tsec * speed * 2.0;
-    for (let i = 0; i < points; i++) {
-      const t = i / (points - 1);
-      const env = Math.pow(Math.sin(Math.PI * t), 2);
-      const edge = smoothFade(t / 0.18) * smoothFade((1 - t) / 0.18);
-      if (edge <= 0.001) continue;
-      const primary = Math.sin(2 * Math.PI * wdef.freq * t + ph);
-      const secondary = Math.sin(2 * Math.PI * (wdef.freq * 1.72) * t - ph * 0.63 + wdef.phase * 0.7);
-      const local = primary * 0.68 + secondary * 0.32;
-      // micro movement in silence (0.5-1px), full voice up to ~70% height
-      const micro = 0.55 * Math.sin(2 * Math.PI * (0.75 + wi * 0.11) * t + tsec * (1.0 + wi * 0.17) + wi * 1.3);
-      const disp = env * (ampScale * wdef.amp * local + micro * (1 - lv * 0.6));
-      const y = centerY + disp;
-      const alpha = clamp01(wdef.alpha * bright * edge);
-      if (alpha < 0.02) continue;
+  for (let i = 0; i < cols; i++) {
+    const x = offsetX + i * WAVE_STEP_X;
+    const t = i / (cols - 1);
+    const env = Math.pow(Math.max(0, Math.sin(Math.PI * t)), 1.5);
+    const fadeIn = Math.min(1, t / 0.15);
+    const fadeOut = Math.min(1, (1 - t) / 0.15);
+    const edgeFade = Math.max(0, Math.min(fadeIn, fadeOut));
+    const mask = edgeFade * edgeFade * (3 - 2 * edgeFade);
+    for (const wdef of WAVE_DEFS) {
+      const y = centerY + Math.sin(t * Math.PI * 2 * wdef.freq + sec * wdef.speed + wdef.phase) * maxAmp * wdef.ampMul * visualAmp * env;
+      const alpha = clamp01(wdef.alpha * bright * (0.35 + 0.65 * mask));
+      if (alpha < 0.015) continue;
       const ahex = Math.round(alpha * 255).toString(16).padStart(2, "0");
       shapes.push({
         kind: "circle",
-        center: [Number((padX + t * plotW).toFixed(2)), Number(y.toFixed(2))],
-        radius: wdef.rr,
+        center: [Number(x.toFixed(2)), Number(y.toFixed(2))],
+        radius: wdef.radius,
         fill: "#ffffff" + ahex,
       });
     }
@@ -261,6 +244,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const languageSearch = ctx.CreateEditor("");
   let downloadState = { running: false, packs: [], index: 0, totalPacks: 0, pack: "", percent: 0, bytes: 0, total: 0, overall: 0, error: "" };
   let lastProgressRefresh = 0;
+  let transcribeToken = 0;
   /** @type {any} */ let animTimer = null;
   let animTick = 0;
   /** @type {{ timer: any, holdStarted: boolean, stopOnUp: boolean } | null} */
@@ -308,19 +292,21 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function ensureAnimation() {
     if (animTimer) return;
-    const delay = supportsModernSlots ? 0.04 : 0.085;
+    const delay = supportsModernSlots ? 0.033 : 0.085;
     const step = () => {
       animTimer = null;
       if (!capture && uiState.mode !== "transcribing") return;
       animTick += 1;
-      const targetRaw = capture ? clamp01(Math.pow(Math.max(0, levelPeak) * 5.2, 0.6)) : 0;
+      const rawRms = capture ? Math.max(0, levelPeak) : 0;
       levelPeak = 0;
       rawLevel *= 0.7;
-      const attack = 0.35;
-      const release = 0.08;
-      const k = targetRaw > levelValue ? attack : release;
-      levelValue += (targetRaw - levelValue) * k;
-      if (levelValue < 0.001) levelValue = 0;
+      const norm = clamp01((rawRms - 0.015) / (0.13 - 0.015));
+      const targetAmp = Math.pow(norm, 0.72);
+      const attack = 0.38;
+      const release = 0.09;
+      const k = targetAmp > levelValue ? attack : release;
+      levelValue += (targetAmp - levelValue) * k;
+      if (levelValue < 0.0005) levelValue = 0;
       refreshVisual();
       if (capture || uiState.mode === "transcribing") {
         try {
@@ -549,6 +535,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function cancelRecording() {
+    transcribeToken += 1;
     const handle = capture;
     capture = null;
     holdCtx = null;
@@ -562,6 +549,9 @@ module.exports = plugin.defineWindow((ctx) => {
       }
     }
     recordingMode = "toggle";
+    levelValue = 0;
+    rawLevel = 0;
+    levelPeak = 0;
     uiState = { mode: "idle" };
     refresh();
   }
@@ -678,6 +668,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   async function stopAndTranscribe(action) {
     const sendMode = action === "send";
+    const token = ++transcribeToken;
     const handle = capture;
     capture = null;
     holdCtx = null;
@@ -696,12 +687,14 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       wav = await handle.StopAsync();
     } catch (error) {
+      if (token !== transcribeToken) return;
       stopAnimation();
       uiState = { mode: "idle" };
       refresh();
       showError(t("micError", { error: errorText(error) }));
       return;
     }
+    if (token !== transcribeToken) return;
     if (!wav || wav.length < 80) {
       stopAnimation();
       uiState = { mode: "idle" };
@@ -713,11 +706,13 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       prepareEngine();
       await engine.prepare();
+      if (token !== transcribeToken) return;
       const language = settings.active;
-      const entries = languageEntries(language === "auto" ? settings.enabled : settings.enabled.includes(language) ? [language] : settings.enabled);
       await ensureModelsFor(language === "auto" ? "auto" : language);
+      if (token !== transcribeToken) return;
       const audioB64 = encodeBase64(wav);
       const result = await engine.transcribeBase64(audioB64, language, languageEntries(settings.enabled));
+      if (token !== transcribeToken) return;
       const text = String((result && result.text) || "").trim();
       if (!text) {
         showToast(t("voice"), t("noSpeech"), "default", 3);
@@ -725,12 +720,15 @@ module.exports = plugin.defineWindow((ctx) => {
         placeTranscript(text, sendMode ? "send" : "insert");
       }
     } catch (error) {
+      if (token !== transcribeToken) return;
       showError(t("transcribeError", { error: errorText(error) }));
     } finally {
-      stopAnimation();
-      recordingMode = "toggle";
-      uiState = { mode: "idle" };
-      refresh();
+      if (token === transcribeToken) {
+        stopAnimation();
+        recordingMode = "toggle";
+        uiState = { mode: "idle" };
+        refresh();
+      }
     }
   }
 
@@ -953,8 +951,9 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function circleIconSrc(kind) {
-    const bg = kind === "send" ? "#f2f2f2" : "#2b2b2f";
-    const fg = kind === "send" ? "#151517" : "#f5f5f5";
+    const bg = kind === "send" ? "#f2f2f2" : "#323236";
+    const fg = kind === "send" ? "#141414" : "#f2f2f2";
+    const ring = kind === "send" ? "#f2f2f2" : "#484850";
     let icon = "";
     if (kind === "cancel") {
       icon = `<path d="M8.2 8.2 15.8 15.8 M15.8 8.2 8.2 15.8" fill="none" stroke="${fg}" stroke-width="1.9" stroke-linecap="round"/>`;
@@ -963,7 +962,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } else {
       icon = `<path d="M12 17.6V6.8 M7.2 11.4 12 6.6l4.8 4.8" fill="none" stroke="${fg}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11.4" fill="${bg}"/>${icon}</svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11.2" fill="${bg}" stroke="${ring}" stroke-width="0.8"/>${icon}</svg>`;
     let imageId = null;
     try {
       imageId = Images.FromSvg(svg);
@@ -978,9 +977,9 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.surface({
       key,
       image: art.imageId,
-      w: 32,
-      h: 32,
-      radius: 16,
+      w: 36,
+      h: 36,
+      radius: 18,
       opacity: disabled ? 0.4 : 1,
       label: help,
       help,
@@ -1003,7 +1002,7 @@ module.exports = plugin.defineWindow((ctx) => {
           w: 340,
           h: 44,
           viewBox: [340, 44],
-          shapes: buildBraidedWave(animTick, levelValue, transcribing),
+          shapes: buildBraidedWave(Date.now() / 1000, levelValue, transcribing),
         })
       : ui.text(waveformText(animTick, levelValue, transcribing ? "transcribing" : "recording", 26), {
           key: "voice-wave-fallback",
@@ -1014,7 +1013,7 @@ module.exports = plugin.defineWindow((ctx) => {
           noWrap: true,
         });
     return ui.row(
-      { key: "voice-mobile-bar", w: "full", maxW: 720, align: "center", gap: 10, px: 10, py: 6, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 9999 },
+      { key: "voice-mobile-bar", w: "full", maxW: 720, h: 56, align: "center", gap: 10, px: 10, py: 0, fill: "#1e1e1e", border: "#303036", borderWidth: 1, radius: 9999 },
       [
         circleButton(view, "voice-cancel-btn", "cancel", t("cancelRecording"), () => cancelRecording(), transcribing),
         ui.box({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center" }, [waveNode]),
