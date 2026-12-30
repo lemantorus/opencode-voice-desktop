@@ -11,6 +11,8 @@ No cloud, no API keys, no audio leaves your machine.
 
 ![OpenCode Voice demo — Desktop composer recording with braided waveform, Transcribing…, transcript inserted, Voice Input settings, and TUI /voice recording → transcript](docs/demo.gif)
 
+[Watch the 1280×720 demo video (demo.mp4)](docs/demo.mp4)
+
 ![Mic icon in the OpenCode Desktop composer toolbar](docs/screenshots/composer-idle.png)
 
 ![Recording pill with braided dot-matrix waveform](docs/screenshots/composer-recording.png)

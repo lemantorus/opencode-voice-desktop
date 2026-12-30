@@ -1,6 +1,6 @@
 id = "voice-desktop"
 name = "Voice Input (TinyASR)"
-version = "0.4.8"
+version = "0.4.9"
 contract = "1.22"
 description = "Local speech-to-text dictation in the composer with TinyASR (73 languages, 38 model packs)."
 entry = "init.js"

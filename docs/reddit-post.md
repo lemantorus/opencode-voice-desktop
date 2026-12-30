@@ -2,8 +2,9 @@
 
 **Title:** 33 MB, 73 languages, 0 API keys: local voice dictation for OpenCode Desktop + TUI
 
-**GIF:** `docs/demo.gif` (Desktop recording → Transcribing… → transcript, Settings → Voice Input, and TUI `/voice` → transcript)
-Raw link: https://github.com/lemantorus/opencode-voice-desktop/blob/master/docs/demo.gif?raw=true
+**Demo video for Reddit:** `docs/demo.mp4` (1280×720, H.264, no audio, 18 s)
+**GIF for README:** `docs/demo.gif`
+Raw GIF: https://github.com/lemantorus/opencode-voice-desktop/blob/master/docs/demo.gif?raw=true
 
 **Body:**
 
