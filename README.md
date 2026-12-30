@@ -9,7 +9,7 @@ A minimalist microphone icon lives right in the composer toolbar. **Click** it t
 
 No cloud, no API keys, no audio leaves your machine.
 
-![Voice Input demo — idle composer, recording with braided waveform, Transcribing…, transcript inserted](docs/demo.gif)
+![OpenCode Voice demo — Desktop composer recording with braided waveform, Transcribing…, transcript inserted, Voice Input settings, and TUI /voice recording → transcript](docs/demo.gif)
 
 ![Mic icon in the OpenCode Desktop composer toolbar](docs/screenshots/composer-idle.png)
 
