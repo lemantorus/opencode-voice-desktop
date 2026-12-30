@@ -44,5 +44,6 @@
   "atLeastOneLanguage": "Оставьте включённым хотя бы один язык.",
   "cancelRecording": "Отменить запись",
   "holdOrClickHint": "удерживайте или кликните",
-  "commandLanguage": "Голос: переключить язык"
+  "commandLanguage": "Голос: переключить язык",
+  "autoLanguage": "Авто (EN + RU)"
 }

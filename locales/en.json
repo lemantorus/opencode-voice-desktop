@@ -44,5 +44,6 @@
   "atLeastOneLanguage": "Keep at least one language enabled.",
   "cancelRecording": "Cancel recording",
   "holdOrClickHint": "hold or click",
-  "commandLanguage": "Voice: Switch language"
+  "commandLanguage": "Voice: Switch language",
+  "autoLanguage": "Auto (detect)"
 }

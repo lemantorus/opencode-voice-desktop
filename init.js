@@ -20,9 +20,76 @@ const LANGUAGES = [
   { code: "uk", label: "Українська", short: "UK", native: "Українська" },
 ];
 const LANGUAGE_BY_CODE = new Map(LANGUAGES.map((l) => [l.code, l]));
+const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
+const WAVE_COLS = 30;
 
 function languageInfo(code) {
+  if (code === "auto") return AUTO_LANGUAGE;
   return LANGUAGE_BY_CODE.get(code) || LANGUAGES[0];
+}
+
+function clamp01(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+function mixHexColor(a, b, t) {
+  const parse = (hex) => {
+    const h = String(hex || "#808080").replace("#", "");
+    const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h.slice(0, 6);
+    return [parseInt(full.slice(0, 2), 16) || 0, parseInt(full.slice(2, 4), 16) || 0, parseInt(full.slice(4, 6), 16) || 0];
+  };
+  const ca = parse(a);
+  const cb = parse(b);
+  const k = clamp01(t);
+  const c = ca.map((v, i) => Math.round(v + (cb[i] - v) * k));
+  return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+function buildDotWave(history, phase, transcribing) {
+  const cols = WAVE_COLS;
+  const rows = 5;
+  const width = 260;
+  const height = 42;
+  const cellW = 8.1;
+  const cellH = 6.6;
+  const offsetX = (width - cols * cellW) / 2 + cellW / 2;
+  const offsetY = (height - rows * cellH) / 2 + cellH / 2;
+  const shapes = [];
+  for (let c = 0; c < cols; c++) {
+    const a = clamp01(history[c] == null ? 0 : history[c]);
+    let lit;
+    if (transcribing) {
+      lit = 0.16 + 0.62 * (0.5 + 0.5 * Math.sin(phase * 0.62 - c * 0.58));
+    } else {
+      const idle = 0.035 + 0.075 * (0.5 + 0.5 * Math.sin(phase * 0.46 - c * 0.36));
+      lit = Math.max(a, idle);
+    }
+    for (let r = 0; r < rows; r++) {
+      const d = Math.abs(r - 2);
+      let intensity;
+      if (transcribing) {
+        intensity = d === 0 ? 0.28 + 0.45 * lit : Math.max(0, lit - (d === 1 ? 0.26 : 0.56)) * 0.95;
+      } else {
+        intensity = d === 0 ? 0.24 + 0.76 * lit : lit - (d === 1 ? 0.17 : 0.5);
+      }
+      if (intensity <= 0.05) continue;
+      const t = clamp01(intensity);
+      const radius = 1.15 + 0.78 * t;
+      let fill;
+      if (t < 0.32) fill = mixHexColor("#404049", "#777792", t / 0.32);
+      else if (t < 0.68) fill = mixHexColor("#777792", "#f2f2f8", (t - 0.32) / 0.36);
+      else fill = mixHexColor("#f2f2f8", d >= 1 ? "#ff6688" : "#ffffff", (t - 0.68) / 0.32);
+      shapes.push({
+        kind: "circle",
+        center: [Number((offsetX + c * cellW).toFixed(2)), Number((offsetY + r * cellH).toFixed(2))],
+        radius: Number(radius.toFixed(2)),
+        fill,
+      });
+    }
+  }
+  return shapes;
 }
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -121,7 +188,7 @@ function versionAtLeast(current, target) {
   return true;
 }
 
-function normalizeSettings(raw, preferred) {
+function normalizeSettings(raw, preferred, migrate) {
   const stored = raw && typeof raw === "object" ? raw : {};
   const rawEnabled = Array.isArray(stored.enabled) ? stored.enabled : [];
   let enabled = LANGUAGES.map((l) => l.code).filter((code) => rawEnabled.includes(code));
@@ -129,10 +196,13 @@ function normalizeSettings(raw, preferred) {
     enabled = LANGUAGES.map((l) => l.code).filter((code) => DEFAULT_ENABLED.includes(code));
   }
   let active = typeof stored.active === "string" ? stored.active : "";
-  if (!enabled.includes(active)) {
-    active = enabled.includes(preferred) ? preferred : enabled[0];
+  const autoAllowed = enabled.length > 1;
+  if (active !== "auto" && !enabled.includes(active)) {
+    active = autoAllowed ? "auto" : enabled.includes(preferred) ? preferred : enabled[0];
   }
-  return { active, enabled };
+  if (migrate && autoAllowed) active = "auto";
+  if (active === "auto" && !autoAllowed) active = enabled[0];
+  return { active, enabled, v: 2 };
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -156,13 +226,16 @@ module.exports = plugin.defineWindow((ctx) => {
 
   const t = (key, args) => I18n.T(key, args);
   const modKey = platform === "macos" ? "⌘⇧M" : "Ctrl+Shift+M";
+  const supportsModernSlots = versionAtLeast(App.Version, "2.7.0");
 
   /** @type {StoreValue<{ active: string, enabled: string[] }>} */
-  const settingsStore = Store.Value("settings", { active: preferred, enabled: DEFAULT_ENABLED.slice() });
-  let settings = normalizeSettings(settingsStore.Get(), preferred);
+  const settingsStore = Store.Value("settings", { active: "auto", enabled: DEFAULT_ENABLED.slice(), v: 2 });
+  const rawStoredSettings = settingsStore.Get() || {};
+  let settings = normalizeSettings(rawStoredSettings, preferred, rawStoredSettings.v !== 2);
   if (
-    settings.active !== (settingsStore.Get() || {}).active ||
-    settings.enabled.join(",") !== ((settingsStore.Get() || {}).enabled || []).join(",")
+    rawStoredSettings.v !== 2 ||
+    settings.active !== rawStoredSettings.active ||
+    settings.enabled.join(",") !== (rawStoredSettings.enabled || []).join(",")
   ) {
     settingsStore.Set(settings);
   }
@@ -184,6 +257,8 @@ module.exports = plugin.defineWindow((ctx) => {
   let recordingMode = "toggle";
   let captureStartedAt = 0;
   let levelValue = 0;
+  let levelPeak = 0;
+  let ampHistory = new Array(WAVE_COLS).fill(0);
   /** @type {any} */ let levelUnsub = null;
   /** @type {any} */ let animTimer = null;
   let animTick = 0;
@@ -232,22 +307,32 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function ensureAnimation() {
     if (animTimer) return;
+    const delay = supportsModernSlots ? 0.065 : 0.085;
     const step = () => {
       animTimer = null;
       if (!capture && uiState.mode !== "transcribing") return;
       animTick += 1;
-      levelValue *= 0.94;
+      if (capture) {
+        const raw = Math.max(levelPeak, levelValue * 0.6);
+        const sample = clamp01(Math.pow(Math.max(0, raw) * 5.2, 0.6));
+        levelPeak = 0;
+        levelValue *= 0.82;
+        ampHistory.push(sample);
+      } else {
+        ampHistory.push(0);
+      }
+      while (ampHistory.length > WAVE_COLS) ampHistory.shift();
       refreshVisual();
       if (capture || uiState.mode === "transcribing") {
         try {
-          animTimer = task.delay(0.085, step);
+          animTimer = task.delay(delay, step);
         } catch {
           animTimer = null;
         }
       }
     };
     try {
-      animTimer = task.delay(0.085, step);
+      animTimer = task.delay(delay, step);
     } catch {
       animTimer = null;
     }
@@ -321,23 +406,26 @@ module.exports = plugin.defineWindow((ctx) => {
   // ----- settings ------------------------------------------------------------
 
   function saveSettings(next) {
-    settings = normalizeSettings(next, preferred);
+    settings = normalizeSettings(Object.assign({}, next, { v: 2 }), preferred, false);
     settingsStore.Set(settings);
     refresh();
   }
 
   function setLanguage(code) {
-    if (!settings.enabled.includes(code)) return;
+    if (code !== "auto" && !settings.enabled.includes(code)) return;
+    if (code === "auto" && settings.enabled.length < 2) return;
     if (settings.active === code) return;
     saveSettings({ active: code, enabled: settings.enabled.slice() });
   }
 
   function cycleLanguage() {
     const list = enabledLanguages();
-    if (list.length < 2) return;
-    const idx = list.findIndex((l) => l.code === settings.active);
-    const next = list[(idx + 1) % list.length];
-    saveSettings({ active: next.code, enabled: settings.enabled.slice() });
+    if (!list.length) return;
+    const codes = list.length > 1 ? ["auto", ...list.map((l) => l.code)] : [list[0].code];
+    if (codes.length < 2) return;
+    const idx = codes.indexOf(settings.active);
+    const next = codes[(idx + 1) % codes.length];
+    saveSettings({ active: next, enabled: settings.enabled.slice() });
   }
 
   function setLanguageEnabled(code, on) {
@@ -356,7 +444,12 @@ module.exports = plugin.defineWindow((ctx) => {
         return;
       }
       const enabled = LANGUAGES.map((l) => l.code).filter((c) => c !== code && settings.enabled.includes(c));
-      const active = enabled.includes(settings.active) ? settings.active : enabled[0];
+      let active = settings.active;
+      if (enabled.length > 1) {
+        if (active !== "auto" && !enabled.includes(active)) active = "auto";
+      } else {
+        active = enabled[0];
+      }
       saveSettings({ active, enabled });
     }
   }
@@ -403,12 +496,18 @@ module.exports = plugin.defineWindow((ctx) => {
       recordingMode = mode === "hold" ? "hold" : "toggle";
       captureStartedAt = Date.now();
       levelValue = 0;
+      levelPeak = 0;
+      ampHistory = new Array(WAVE_COLS).fill(0);
       releaseLevel();
       try {
         if (handle.Level && typeof handle.Level.Connect === "function") {
           levelUnsub = handle.Level.Connect((value) => {
             const v = Number(value);
-            if (Number.isFinite(v)) levelValue = Math.max(0, Math.min(1, v));
+            if (Number.isFinite(v)) {
+              const c = clamp01(v);
+              levelValue = Math.max(levelValue, c);
+              levelPeak = Math.max(levelPeak, c);
+            }
           });
         }
       } catch {
@@ -480,7 +579,8 @@ module.exports = plugin.defineWindow((ctx) => {
       await engine.prepare();
       const audioB64 = encodeBase64(wav);
       const language = settings.active;
-      const result = await engine.transcribeBase64(audioB64, language);
+      const enabledCodes = settings.enabled.slice();
+      const result = await engine.transcribeBase64(audioB64, language, enabledCodes);
       const text = String((result && result.text) || "").trim();
       if (!text) {
         showToast(t("voice"), t("noSpeech"), "default", 3);
@@ -632,6 +732,14 @@ module.exports = plugin.defineWindow((ctx) => {
         toggleRecordingSafe();
       },
     });
+    if (enabledLanguages().length > 1) {
+      rows.push({
+        id: "lang-auto",
+        label: t("autoLanguage"),
+        detail: settings.active === "auto" ? t("active") : undefined,
+        run: () => setLanguage("auto"),
+      });
+    }
     for (const language of enabledLanguages()) {
       const active = language.code === settings.active;
       rows.push({
@@ -715,19 +823,15 @@ module.exports = plugin.defineWindow((ctx) => {
   function renderRecordingBar(view) {
     const transcribing = currentMode() === "transcribing";
     const waveLines = waveformLines(animTick, levelValue, transcribing ? "transcribing" : "recording", 24, 2);
-    return ui.row(
-      { key: "voice-mobile-bar", w: "full", maxW: 760, align: "center", gap: 10, px: 12, py: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 16 },
-      [
-        ui.iconButton({
-          key: "voice-cancel-btn",
-          icon: "x",
-          variant: "ghost",
-          size: "small",
-          label: t("cancelRecording"),
-          help: t("cancelRecording"),
-          onPress: view.Handler(() => cancelRecording()),
-        }),
-        ui.col({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center", gap: 0 }, [
+    const waveNode = supportsModernSlots
+      ? ui.canvas({
+          key: "voice-wave-canvas",
+          w: 260,
+          h: 42,
+          viewBox: [260, 42],
+          shapes: buildDotWave(ampHistory, animTick, transcribing),
+        })
+      : ui.col({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center", gap: 0 }, [
           ui.text(waveLines[0], {
             key: "voice-wave-1",
             size: 17,
@@ -744,7 +848,20 @@ module.exports = plugin.defineWindow((ctx) => {
             color: transcribing ? "text-weak" : "text-strong",
             noWrap: true,
           }),
-        ]),
+        ]);
+    return ui.row(
+      { key: "voice-mobile-bar", w: "full", maxW: 760, align: "center", gap: 10, px: 12, py: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 16 },
+      [
+        ui.iconButton({
+          key: "voice-cancel-btn",
+          icon: "x",
+          variant: "ghost",
+          size: "small",
+          label: t("cancelRecording"),
+          help: t("cancelRecording"),
+          onPress: view.Handler(() => cancelRecording()),
+        }),
+        ui.box({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center" }, [waveNode]),
         transcribing
           ? ui.loader({ key: "voice-transcribing-spin", size: 14 })
           : ui.text(formatElapsed(Date.now() - captureStartedAt), {
@@ -839,7 +956,10 @@ module.exports = plugin.defineWindow((ctx) => {
     return view.Memo("voice-settings", `v${version}`, () => {
       const st = engine.status;
       const enabledSet = new Set(settings.enabled);
-      const options = enabledLanguages().map((l) => ({ value: l.code, label: l.label }));
+      const options = [
+        { value: "auto", label: t("autoLanguage") },
+        ...enabledLanguages().map((l) => ({ value: l.code, label: l.label })),
+      ];
       const statusLabel =
         st.stage === "ready"
           ? t("engineReady")
@@ -926,8 +1046,6 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // ----- contributions -------------------------------------------------------
-
-  const supportsModernSlots = versionAtLeast(App.Version, "2.7.0");
 
   if (supportsModernSlots) {
     try {

@@ -19,9 +19,9 @@ No cloud, no API keys, no audio leaves your machine.
 - **Two interaction modes on the same icon**
   - **Click / toggle** — click to start a continuous recording, click again (or press the shortcut) to stop, transcribe and insert.
   - **Hold to talk** — press and hold the mic icon for ~0.25 s, speak while holding, release to stop and transcribe.
-- **Mobile-style recording UI** — a compact bar above the composer with cancel `×`, a live 8-dot-high braille dotted waveform that reacts to microphone level and shimmers while speaking, elapsed timer, and stop button. While transcribing it shows an animated wave and spinner.
+- **Audio-reactive dotted waveform** — a compact bar above the composer with cancel `×`, elapsed timer, stop button and a 5-row grid of **round colored dots drawn on `ui.canvas`**. The dots are driven by the real microphone level history: while you speak, columns rise and brighten (white centers, violet mid-tones, pink peaks); when it is quiet they gently shimmer. While transcribing the dots flow as a violet-white wave with a spinner. No fake/random wave while live audio is playing.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, roughly 30× realtime on a laptop CPU. No GPU required.
-- **Languages** — English (US), Русский and optionally Українська from the same model. English and Russian are enabled by default; Ukrainian is off until you turn it on.
+- **Auto language detection — mixed Russian + English** — by default (`Auto (detect)`) the plugin transcribes the clip with every enabled language and combines them: Cyrillic words come from the Russian run, Latin words from the English run, merged by word timestamps. A single recording can therefore contain Russian, English or both in one phrase (*«привет как дела hello how are you»*). You can still pin a single language (`English (US)`, `Русский`, `Українська`) in Settings or with **Voice: Switch language**. English and Russian are enabled by default; Ukrainian is off until you enable it.
 - **Settings → Voice Input** — active language, enable/disable languages, engine status and **Prepare / retry**.
 - **Command palette & shortcut** — `Ctrl+Shift+M` (`⌘⇧M` on macOS), **Voice: Start / stop dictation**, **Voice: Switch language**, **Voice: Prepare TinyASR**, and **Voice: Settings**.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in the plugin's data directory, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
@@ -75,7 +75,7 @@ First-time preparation takes 10–60 seconds; later starts take about a second. 
 | Hold to talk | Press and hold the mic icon for ~0.25 s, speak, release |
 | Cancel recording | Click `×` on the recording bar |
 | Stop and transcribe | Click the stop button on the recording bar, release a hold, or toggle |
-| Switch active language | Command palette → **Voice: Switch language**, or Settings → Voice Input |
+| Switch active language | Command palette → **Voice: Switch language** (cycles Auto → EN → RU), or Settings → Voice Input |
 | Enable / disable languages | Settings → Voice Input → Enabled languages |
 | Prepare / retry engine | Settings → Voice Input → **Prepare / retry**, or command **Voice: Prepare TinyASR** |
 
@@ -83,7 +83,7 @@ While recording, the mic icon in the toolbar turns into a small red stop square.
 
 ### Languages
 
-TinyASR's `en-ru-uk` pack covers English, Russian and Ukrainian; one language is recognized per recording. Default enabled: `English (US)` and `Русский`; `Українська` is available but disabled by default. The active language is persisted in plugin storage and chosen from `LANG`/`LC_ALL` on first run (Russian locale → Русский, otherwise English).
+TinyASR's `en-ru-uk` pack covers English, Russian and Ukrainian. Default enabled: `English (US)` and `Русский`; `Українська` is available but disabled by default. With **Auto (detect)** (the default when more than one language is enabled) each recording is transcribed in every enabled language and the native-script words are merged by timestamp, so Russian and English can be mixed freely inside one utterance; a pure Russian or pure English clip returns the clean full result from that language. You can pin a single language at any time from Settings or **Voice: Switch language**. The active language is persisted in plugin storage and existing settings are migrated to Auto.
 
 ## Configuration (optional)
 
@@ -132,7 +132,7 @@ Managed files live in the plugin's OpenCode data directory, e.g.:
   - `AddCommand` — toggle, switch language, prepare engine, open settings,
   - services `Audio`, `Composer`, `Process`, `App`, `Store`, `Toast`, `Layout`, `I18n`, `Images`, `Theme`.
 - **`lib/engine.js`** — TinyASR runtime manager: finds or bootstraps Python with `tinyasr`, keeps one worker process alive with the model loaded, sends base64 WAV audio, tracks status.
-- **`lib/helper.js`** — embedded Python worker source, line-delimited JSON, returns text plus word timestamps.
+- **`lib/helper.js`** — embedded Python worker source, line-delimited JSON, returns text plus word timestamps. In `auto` mode it runs all enabled languages, scores transcriptions by target script + length, merges native-script words by timestamp (with Cyrillic preferred over overlapping Latin transliteration) and returns `language: "mixed"` plus alternatives when both scripts are present.
 - **`locales/`** — English and Russian interface strings.
 - **`icons/`** — SVG icons (mic, stop, cancel, fallback line/stop icons).
 
