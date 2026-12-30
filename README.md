@@ -45,6 +45,8 @@ No cloud, no API keys, no audio leaves your machine.
 opencode plugin add github:lemantorus/opencode-voice-desktop
 ```
 
+> `opencode plugin add` needs OpenCode CLI/Desktop 2.7+ (2.7 recognizes the `./gui-experimental` `plugin.toml` manifest). On older 2.5.x CLIs use the clone/plugins-folder method below.
+
 ### Or clone into the plugins folder
 
 ```sh
