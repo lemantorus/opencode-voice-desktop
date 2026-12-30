@@ -1,0 +1,28 @@
+{
+  "name": "opencode-voice-desktop",
+  "version": "0.1.0",
+  "description": "Local speech-to-text dictation for OpenCode Desktop, powered by TinyASR",
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "opencode-desktop",
+    "plugin",
+    "voice",
+    "speech-to-text",
+    "dictation",
+    "tinyasr",
+    "whisper"
+  ],
+  "exports": {
+    "./gui-experimental": "./plugin.toml"
+  },
+  "files": [
+    "plugin.toml",
+    "init.js",
+    "lib",
+    "icons",
+    "locales",
+    "README.md",
+    "LICENSE"
+  ]
+}

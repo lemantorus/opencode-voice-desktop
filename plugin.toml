@@ -1,0 +1,13 @@
+id = "voice-desktop"
+name = "Voice Input (TinyASR)"
+version = "0.1.0"
+contract = "1.22"
+description = "Local speech-to-text dictation in the composer with TinyASR (English, Russian, Ukrainian)."
+entry = "init.js"
+capabilities = ["microphone", "process"]
+os = ["windows", "macos", "linux"]
+license = "MIT"
+
+[[stores]]
+name = "settings"
+scope = "global"
