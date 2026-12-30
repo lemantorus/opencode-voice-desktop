@@ -1,6 +1,6 @@
 {
   "name": "opencode-voice-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local speech-to-text dictation for OpenCode Desktop, powered by TinyASR",
   "license": "MIT",
   "keywords": [
@@ -22,7 +22,16 @@
     "lib",
     "icons",
     "locales",
+    "docs",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lemantorus/opencode-voice-desktop.git"
+  },
+  "homepage": "https://github.com/lemantorus/opencode-voice-desktop#readme",
+  "bugs": {
+    "url": "https://github.com/lemantorus/opencode-voice-desktop/issues"
+  }
 }

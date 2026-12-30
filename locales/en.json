@@ -7,7 +7,7 @@
   "transcribingShort": "Transcribing…",
   "preparingShort": "Preparing…",
   "engineErrorShort": "engine error",
-  "startHint": "Dictate in {{language}} ({{key}}). Speaks into the prompt using local TinyASR.",
+  "startHint": "Hold to talk or click to toggle in {{language}} ({{key}}). Local TinyASR inserts the text into the prompt.",
   "stopHint": "Stop recording and transcribe ({{key}})",
   "preparingHint": "TinyASR is preparing. Click to record; transcription starts when it is ready ({{key}}).",
   "transcribingHint": "Transcribing with TinyASR…",
@@ -26,7 +26,7 @@
   "settings": "Voice Input",
   "settingsDescription": "Local speech-to-text dictation in the composer with TinyASR.",
   "activeLanguage": "Active language",
-  "activeLanguageDescription": "Used for the next recording. You can also switch it from the Voice pill above the prompt.",
+  "activeLanguageDescription": "Used for the next recording. Switch it here or with the command palette command Voice: Switch language.",
   "languages": "Enabled languages",
   "languagesDescription": "Choose which languages appear in the picker. All use the local en-ru-uk TinyASR model.",
   "engine": "TinyASR engine",
@@ -40,6 +40,9 @@
   "engineStageLoading": "Loading the TinyASR model (first run downloads about 33 MB)…",
   "engineIdle": "Not started yet.",
   "retry": "Prepare / retry",
-  "shortcutHint": "Shortcut: {{key}}. The Voice pill above the prompt starts and stops recording; the EN ▾ pill switches language.",
-  "atLeastOneLanguage": "Keep at least one language enabled."
+  "shortcutHint": "Shortcut: {{key}}. The mic icon sits in the composer toolbar: click to toggle recording, hold to talk. Language and engine settings live here; switch language from the command palette (Voice: Switch language).",
+  "atLeastOneLanguage": "Keep at least one language enabled.",
+  "cancelRecording": "Cancel recording",
+  "holdOrClickHint": "hold or click",
+  "commandLanguage": "Voice: Switch language"
 }

@@ -1,9 +1,9 @@
 // Voice Input (TinyASR) — GUI plugin for OpenCode Desktop.
 //
-// Adds a Voice button under the new-session composer, a Voice pill and a language pill
-// above session composers, a settings page, and palette commands. Recorded audio is
-// transcribed locally by TinyASR and inserted into the active prompt using documented
-// OpenCode Desktop extension APIs only.
+// Adds mic controls (hold-to-talk and click-to-toggle), a mobile-style recording bar
+// with a live animated waveform, composer pills, a session-header mic button, a
+// settings page, and palette commands. Recorded audio is transcribed locally by
+// TinyASR and inserted into the active prompt using documented OpenCode Desktop APIs.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -50,6 +50,77 @@ function encodeBase64(bytes) {
   return out;
 }
 
+const BRAILLE_BITS = [
+  [0x01, 0x08],
+  [0x02, 0x10],
+  [0x04, 0x20],
+  [0x40, 0x80],
+];
+
+function waveformLines(phase, level, mode, cells, lineCount) {
+  const count = Math.max(4, Math.floor(cells || 18));
+  const lines = Math.max(1, Math.floor(lineCount || 1));
+  const rows = lines * 4;
+  const cols = count * 2;
+  const transcribing = mode === "transcribing";
+  const energy = transcribing
+    ? 0.62
+    : Math.max(0.3, Math.min(1, 0.3 + Math.sqrt(Math.max(0, level) * 16) * 0.85));
+  const amplitude = rows === 4 ? 0.65 + energy * 1.25 : 0.55 + energy * (rows * 0.36);
+  const speed = transcribing ? 1.55 : 1.0;
+  const t = phase * 0.42 * speed;
+  const center = (rows - 1) / 2;
+  const grids = [];
+  for (let l = 0; l < lines; l++) {
+    const chars = [];
+    for (let c = 0; c < count; c++) {
+      let mask = 0;
+      for (let sub = 0; sub < 2; sub++) {
+        const x = (c * 2 + sub + 0.5) / cols;
+        const env = Math.pow(Math.sin(Math.PI * Math.max(0.001, Math.min(0.999, x))), 0.58);
+        const wave =
+          Math.sin(x * Math.PI * 4.3 - t * 1.9) * 0.72 +
+          Math.sin(x * Math.PI * 9.2 + t * 1.15 + 0.7) * 0.34 +
+          Math.sin(x * Math.PI * 15.0 - t * 0.8) * 0.12;
+        const y = center + env * amplitude * wave;
+        const thickness = transcribing ? 0.68 : 0.6 + energy * 0.28;
+        for (let r = 0; r < 4; r++) {
+          const gy = l * 4 + r;
+          if (Math.abs(gy - y) <= thickness) mask |= BRAILLE_BITS[r][sub];
+        }
+      }
+      chars.push(String.fromCharCode(0x2800 + mask));
+    }
+    grids.push(chars.join(""));
+  }
+  return grids;
+}
+
+function waveformText(phase, level, mode, cells) {
+  return waveformLines(phase, level, mode, cells, 1)[0];
+}
+
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const m = Math.floor(total / 60);
+  const sec = String(total % 60).padStart(2, "0");
+  return `${m}:${sec}`;
+}
+
+function versionAtLeast(current, target) {
+  const a = String(current || "").match(/\d+/g);
+  const b = String(target || "").match(/\d+/g);
+  if (!a) return false;
+  const pa = a.map((n) => Number(n));
+  const pb = (b || []).map((n) => Number(n));
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return true;
+}
+
 function normalizeSettings(raw, preferred) {
   const stored = raw && typeof raw === "object" ? raw : {};
   const rawEnabled = Array.isArray(stored.enabled) ? stored.enabled : [];
@@ -74,6 +145,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const Layout = ctx.GetService("Layout");
   const I18n = ctx.GetService("I18n");
   const Console = ctx.GetService("Console");
+  const Theme = ctx.GetService("Theme");
+  const Images = ctx.GetService("Images");
 
   const options = ctx.options || {};
   const platform = ["windows", "macos", "linux"].includes(App.Platform) ? App.Platform : "linux";
@@ -99,12 +172,35 @@ module.exports = plugin.defineWindow((ctx) => {
   /** @type {any} */ let micPillContribution = null;
   /** @type {any} */ let languagePillContribution = null;
   /** @type {any} */ let draftContribution = null;
+  /** @type {any} */ let headerContribution = null;
+  /** @type {any} */ let toolbarContribution = null;
+  /** @type {any} */ let composerBeforeContribution = null;
   /** @type {any} */ let settingsContribution = null;
 
   /** @type {AudioCaptureHandle | null} */
   let capture = null;
   /** @type {{ mode: "idle" | "recording" | "transcribing" }} */
   let uiState = { mode: "idle" };
+  let recordingMode = "toggle";
+  let captureStartedAt = 0;
+  let levelValue = 0;
+  /** @type {any} */ let levelUnsub = null;
+  /** @type {any} */ let animTimer = null;
+  let animTick = 0;
+  /** @type {{ timer: any, holdStarted: boolean, stopOnUp: boolean } | null} */
+  let holdCtx = null;
+
+  function refreshContributions(list) {
+    for (const contribution of list) {
+      if (contribution && typeof contribution.Refresh === "function") {
+        try {
+          contribution.Refresh();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
 
   function refresh() {
     version += 1;
@@ -113,14 +209,69 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch {
       // ignore
     }
-    for (const contribution of [micPillContribution, languagePillContribution, draftContribution, settingsContribution]) {
-      if (contribution && typeof contribution.Refresh === "function") {
+    refreshContributions([
+      micPillContribution,
+      languagePillContribution,
+      draftContribution,
+      headerContribution,
+      toolbarContribution,
+      composerBeforeContribution,
+      settingsContribution,
+    ]);
+  }
+
+  function refreshVisual() {
+    version += 1;
+    try {
+      changed.Fire();
+    } catch {
+      // ignore
+    }
+    refreshContributions([micPillContribution, draftContribution, headerContribution, toolbarContribution, composerBeforeContribution]);
+  }
+
+  function ensureAnimation() {
+    if (animTimer) return;
+    const step = () => {
+      animTimer = null;
+      if (!capture && uiState.mode !== "transcribing") return;
+      animTick += 1;
+      levelValue *= 0.94;
+      refreshVisual();
+      if (capture || uiState.mode === "transcribing") {
         try {
-          contribution.Refresh();
+          animTimer = task.delay(0.085, step);
         } catch {
-          // ignore
+          animTimer = null;
         }
       }
+    };
+    try {
+      animTimer = task.delay(0.085, step);
+    } catch {
+      animTimer = null;
+    }
+  }
+
+  function stopAnimation() {
+    if (animTimer) {
+      try {
+        animTimer.cancel();
+      } catch {
+        // ignore
+      }
+      animTimer = null;
+    }
+  }
+
+  function releaseLevel() {
+    if (levelUnsub) {
+      try {
+        levelUnsub();
+      } catch {
+        // ignore
+      }
+      levelUnsub = null;
     }
   }
 
@@ -181,6 +332,14 @@ module.exports = plugin.defineWindow((ctx) => {
     saveSettings({ active: code, enabled: settings.enabled.slice() });
   }
 
+  function cycleLanguage() {
+    const list = enabledLanguages();
+    if (list.length < 2) return;
+    const idx = list.findIndex((l) => l.code === settings.active);
+    const next = list[(idx + 1) % list.length];
+    saveSettings({ active: next.code, enabled: settings.enabled.slice() });
+  }
+
   function setLanguageEnabled(code, on) {
     if (!LANGUAGE_BY_CODE.has(code)) return;
     const has = settings.enabled.includes(code);
@@ -222,7 +381,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ----- recording / transcription ------------------------------------------
 
-  async function startRecording() {
+  async function startRecording(mode) {
     if (!Composer.Active()) {
       showToast(t("voice"), t("noComposer"), "default", 4);
       return;
@@ -241,7 +400,22 @@ module.exports = plugin.defineWindow((ctx) => {
         return;
       }
       capture = handle;
+      recordingMode = mode === "hold" ? "hold" : "toggle";
+      captureStartedAt = Date.now();
+      levelValue = 0;
+      releaseLevel();
+      try {
+        if (handle.Level && typeof handle.Level.Connect === "function") {
+          levelUnsub = handle.Level.Connect((value) => {
+            const v = Number(value);
+            if (Number.isFinite(v)) levelValue = Math.max(0, Math.min(1, v));
+          });
+        }
+      } catch {
+        levelUnsub = null;
+      }
       uiState = { mode: "recording" };
+      ensureAnimation();
       refresh();
     } catch (error) {
       showError(t("micError", { error: errorText(error) }));
@@ -250,27 +424,51 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!engine.isReady() && engine.status.stage !== "error") prepareEngine();
   }
 
+  function cancelRecording() {
+    const handle = capture;
+    capture = null;
+    holdCtx = null;
+    releaseLevel();
+    stopAnimation();
+    if (handle) {
+      try {
+        handle.Cancel();
+      } catch {
+        // ignore
+      }
+    }
+    recordingMode = "toggle";
+    uiState = { mode: "idle" };
+    refresh();
+  }
+
   async function stopAndTranscribe() {
     const handle = capture;
     capture = null;
+    holdCtx = null;
+    releaseLevel();
+    stopAnimation();
     if (!handle) {
       uiState = { mode: "idle" };
       refresh();
       return;
     }
     uiState = { mode: "transcribing" };
+    ensureAnimation();
     refresh();
 
     let wav = null;
     try {
       wav = await handle.StopAsync();
     } catch (error) {
+      stopAnimation();
       uiState = { mode: "idle" };
       refresh();
       showError(t("micError", { error: errorText(error) }));
       return;
     }
     if (!wav || wav.length < 80) {
+      stopAnimation();
       uiState = { mode: "idle" };
       refresh();
       showToast(t("voice"), t("noSpeech"), "default", 3);
@@ -297,6 +495,8 @@ module.exports = plugin.defineWindow((ctx) => {
     } catch (error) {
       showError(t("transcribeError", { error: errorText(error) }));
     } finally {
+      stopAnimation();
+      recordingMode = "toggle";
       uiState = { mode: "idle" };
       refresh();
     }
@@ -308,7 +508,55 @@ module.exports = plugin.defineWindow((ctx) => {
       await stopAndTranscribe();
       return;
     }
-    await startRecording();
+    await startRecording("toggle");
+  }
+
+  function toggleRecordingSafe() {
+    toggleRecording().catch((error) => showError(errorText(error)));
+  }
+
+  // Mic button press logic: a short click toggles recording; holding starts recording
+  // while the pointer is down and stops on release (push-to-talk).
+  function handleMicPointerDown() {
+    if (uiState.mode === "transcribing") return;
+    if (holdCtx) return;
+    if (capture) {
+      holdCtx = { timer: null, holdStarted: false, stopOnUp: true };
+      return;
+    }
+    const entry = { timer: null, holdStarted: false, stopOnUp: false };
+    holdCtx = entry;
+    try {
+      entry.timer = task.delay(0.26, () => {
+        if (holdCtx !== entry) return;
+        entry.timer = null;
+        entry.holdStarted = true;
+        startRecording("hold").catch((error) => showError(errorText(error)));
+      });
+    } catch {
+      entry.timer = null;
+    }
+  }
+
+  function handleMicPointerUp() {
+    const entry = holdCtx;
+    holdCtx = null;
+    if (!entry) return;
+    if (entry.timer) {
+      try {
+        entry.timer.cancel();
+      } catch {
+        // ignore
+      }
+      entry.timer = null;
+    }
+    if (entry.holdStarted || entry.stopOnUp) {
+      if (capture) {
+        stopAndTranscribe().catch((error) => showError(errorText(error)));
+      }
+      return;
+    }
+    startRecording("toggle").catch((error) => showError(errorText(error)));
   }
 
   // ----- UI builders ---------------------------------------------------------
@@ -337,10 +585,17 @@ module.exports = plugin.defineWindow((ctx) => {
         ? t("startHint", { language: lang.label, key: shortcutLabel() })
         : t("preparingHint", { key: shortcutLabel() });
     if (recording) {
-      return { label: t("recordingShort"), icon: "stop", tone: "danger", title };
+      const wave = waveformText(animTick, levelValue, "recording", 8);
+      return {
+        label: `${wave} ${formatElapsed(Date.now() - captureStartedAt)}`,
+        icon: "stop",
+        tone: "danger",
+        title,
+      };
     }
     if (mode === "transcribing") {
-      return { label: t("transcribingShort"), icon: "mic", tone: "accent", title: t("transcribingHint") };
+      const wave = waveformText(animTick, 0, "transcribing", 8);
+      return { label: `${wave} ${t("transcribingShort")}`, icon: "mic", tone: "accent", title: t("transcribingHint") };
     }
     if (st === "error") {
       return {
@@ -374,7 +629,7 @@ module.exports = plugin.defineWindow((ctx) => {
       icon: mode === "recording" ? "stop" : "mic",
       detail: shortcutLabel(),
       run: () => {
-        toggleRecording().catch((error) => showError(errorText(error)));
+        toggleRecordingSafe();
       },
     });
     for (const language of enabledLanguages()) {
@@ -399,40 +654,184 @@ module.exports = plugin.defineWindow((ctx) => {
     });
     return {
       label: `${lang.short} ▾`,
-      icon: "mic",
       title: `${t("chooseLanguage")} · ${lang.label}`,
       rows,
     };
   }
 
+  function resolveColor(token, fallback) {
+    try {
+      const value = Theme.Resolve(token);
+      if (typeof value === "string" && value) return value;
+    } catch {
+      // ignore
+    }
+    return fallback;
+  }
+
+  function micButtonSrc(recording) {
+    const fg = recording ? "#e5484d" : "#9a9a9a";
+    const inner = recording
+      ? `<rect x="8.2" y="8.2" width="7.6" height="7.6" rx="1.8" fill="${fg}"/>`
+      : `<rect x="9" y="3.6" width="6" height="10" rx="3" fill="none" stroke="${fg}" stroke-width="1.7"/><path d="M5.8 11.2a6.2 6.2 0 0 0 12.4 0" fill="none" stroke="${fg}" stroke-width="1.7" stroke-linecap="round"/><path d="M12 17.4v2.7" fill="none" stroke="${fg}" stroke-width="1.7" stroke-linecap="round"/>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24">${inner}</svg>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+
+  function micSurface(view, key, size, recording) {
+    const help = recording
+      ? t("stopHint", { key: shortcutLabel() })
+      : t("startHint", { language: languageInfo(settings.active).label, key: shortcutLabel() });
+    const fg = recording ? "#e5484d" : "#9a9a9a";
+    const svg = recording
+      ? `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><rect x="8.2" y="8.2" width="7.6" height="7.6" rx="1.8" fill="${fg}"/></svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 24 24"><rect x="9" y="3.6" width="6" height="10" rx="3" fill="none" stroke="${fg}" stroke-width="1.7"/><path d="M5.8 11.2a6.2 6.2 0 0 0 12.4 0" fill="none" stroke="${fg}" stroke-width="1.7" stroke-linecap="round"/><path d="M12 17.4v2.7" fill="none" stroke="${fg}" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+    let imageId = null;
+    try {
+      imageId = Images.FromSvg(svg);
+    } catch {
+      imageId = null;
+    }
+    return ui.surface({
+      key,
+      image: imageId || undefined,
+      src: imageId ? undefined : (recording ? "icons/stop-red.svg" : "icons/mic-line-light.svg"),
+      w: size,
+      h: size,
+      radius: Math.round(size / 2),
+      label: help,
+      help,
+      onPointerDown: view.Handler((event) => {
+        if (event && event.button && event.button !== "left") return;
+        handleMicPointerDown();
+      }),
+      onPointerUp: view.Handler((event) => {
+        if (event && event.button && event.button !== "left") return;
+        handleMicPointerUp();
+      }),
+    });
+  }
+
+  function renderRecordingBar(view) {
+    const transcribing = currentMode() === "transcribing";
+    const waveLines = waveformLines(animTick, levelValue, transcribing ? "transcribing" : "recording", 24, 2);
+    return ui.row(
+      { key: "voice-mobile-bar", w: "full", maxW: 760, align: "center", gap: 10, px: 12, py: 8, fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 16 },
+      [
+        ui.iconButton({
+          key: "voice-cancel-btn",
+          icon: "x",
+          variant: "ghost",
+          size: "small",
+          label: t("cancelRecording"),
+          help: t("cancelRecording"),
+          onPress: view.Handler(() => cancelRecording()),
+        }),
+        ui.col({ key: "voice-wave-wrap", grow: 1, minW: 0, align: "center", justify: "center", gap: 0 }, [
+          ui.text(waveLines[0], {
+            key: "voice-wave-1",
+            size: 17,
+            lineHeight: 13,
+            mono: true,
+            color: transcribing ? "text-weak" : "text-strong",
+            noWrap: true,
+          }),
+          ui.text(waveLines[1], {
+            key: "voice-wave-2",
+            size: 17,
+            lineHeight: 13,
+            mono: true,
+            color: transcribing ? "text-weak" : "text-strong",
+            noWrap: true,
+          }),
+        ]),
+        transcribing
+          ? ui.loader({ key: "voice-transcribing-spin", size: 14 })
+          : ui.text(formatElapsed(Date.now() - captureStartedAt), {
+              key: "voice-timer",
+              size: 12,
+              mono: true,
+              color: "text-weak",
+            }),
+        transcribing
+          ? ui.text(t("transcribingShort"), { key: "voice-transcribing-label", size: 12, color: "text-weak", noWrap: true })
+          : ui.iconButton({
+              key: "voice-stop-btn",
+              icon: "stop",
+              variant: "danger",
+              size: "small",
+              label: t("stopRecording"),
+              help: t("stopHint", { key: shortcutLabel() }),
+              onPress: view.Handler(() => {
+                stopAndTranscribe().catch((error) => showError(errorText(error)));
+              }),
+            }),
+      ],
+    );
+  }
+
   function renderDraftButton(view) {
     return view.Memo("voice-draft", `v${version}`, () => {
       const mode = currentMode();
-      const lang = languageInfo(settings.active);
+      if (mode !== "recording" && mode !== "transcribing") return null;
+      return ui.row({ key: "voice-draft-row", w: "full", justify: "center", mt: 8 }, [renderRecordingBar(view)]);
+    });
+  }
+
+  function renderBeforeComposer(view) {
+    return view.Memo("voice-before", `v${version}`, () => {
+      const mode = currentMode();
+      if (mode !== "recording" && mode !== "transcribing") return null;
+      return ui.row({ key: "voice-before-row", w: "full", justify: "center", mb: 8 }, [renderRecordingBar(view)]);
+    });
+  }
+
+  function renderHeaderMic(view, props) {
+    return view.Memo("voice-header", `v${version}`, () => {
+      const mode = currentMode();
       const recording = mode === "recording";
       const transcribing = mode === "transcribing";
-      const label = transcribing
-        ? t("transcribingShort")
-        : recording
-          ? t("stopRecording")
-          : `${t("voice")} · ${lang.label}`;
-      const help = recording
-        ? t("stopHint", { key: shortcutLabel() })
-        : t("startHint", { language: lang.label, key: shortcutLabel() });
-      return ui.row({ key: "voice-draft-row", w: "full", justify: "end", mt: 6 }, [
-        ui.button({
-          key: "voice-draft-button",
-          text: label,
-          icon: transcribing ? undefined : recording ? "stop" : "mic",
-          size: "small",
-          variant: recording ? "danger" : "outline",
-          disabled: transcribing,
-          help,
-          onPress: view.Handler(() => {
-            toggleRecording().catch((error) => showError(errorText(error)));
+      const sid = props && props.sessionId ? String(props.sessionId) : "session";
+      const children = [micSurface(view, `voice-header-mic-${sid}`, 24, recording)];
+      if (recording) {
+        children.push(
+          ui.text(waveformText(animTick, levelValue, "recording", 7), {
+            key: `voice-header-wave-${sid}`,
+            size: 14,
+            lineHeight: 14,
+            mono: true,
+            color: "status-danger",
+            noWrap: true,
           }),
-        }),
-      ]);
+        );
+        children.push(
+          ui.text(formatElapsed(Date.now() - captureStartedAt), {
+            key: `voice-header-time-${sid}`,
+            size: 11,
+            mono: true,
+            color: "text-weak",
+          }),
+        );
+      } else if (transcribing) {
+        children.push(
+          ui.text(waveformText(animTick, 0, "transcribing", 7), {
+            key: `voice-header-wave-${sid}`,
+            size: 14,
+            lineHeight: 14,
+            mono: true,
+            color: "text-weak",
+            noWrap: true,
+          }),
+        );
+      }
+      return ui.row({ key: `voice-header-row-${sid}`, align: "center", gap: 6 }, children);
+    });
+  }
+
+  function renderToolbarMic(view) {
+    return view.Memo("voice-toolbar", `v${version}`, () => {
+      const recording = currentMode() === "recording";
+      return micSurface(view, "voice-toolbar-mic", 26, recording);
     });
   }
 
@@ -528,27 +927,68 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ----- contributions -------------------------------------------------------
 
-  micPillContribution = ctx.AddComposerPill({
-    id: "mic",
-    order: 20,
-    show: () => micPillView(),
-    run: () => {
-      toggleRecording().catch((error) => showError(errorText(error)));
-    },
-  });
+  const supportsModernSlots = versionAtLeast(App.Version, "2.7.0");
 
-  languagePillContribution = ctx.AddComposerPill({
-    id: "language",
-    order: 21,
-    show: () => languagePillView(),
-  });
+  if (supportsModernSlots) {
+    try {
+      toolbarContribution = ctx.AddSlot({
+        id: "toolbar",
+        at: "composer.toolbar",
+        order: 20,
+        render: (view) => renderToolbarMic(view),
+      });
+    } catch {
+      toolbarContribution = null;
+    }
+    try {
+      composerBeforeContribution = ctx.AddSlot({
+        id: "before",
+        at: "composer.before",
+        order: 20,
+        render: (view) => renderBeforeComposer(view),
+      });
+    } catch {
+      composerBeforeContribution = null;
+    }
+  }
 
-  draftContribution = ctx.AddSlot({
-    id: "draft",
-    at: "new-session.composer.after",
-    order: 20,
-    render: (view) => renderDraftButton(view),
-  });
+  // Legacy fallback for OpenCode Desktop 2.6.x (no composer.toolbar / composer.before).
+  // Inline composer mic and session recording bar need Desktop 2.7.0+.
+  if (!toolbarContribution) {
+    try {
+      headerContribution = ctx.AddSlot({
+        id: "header",
+        at: "session.header",
+        order: 25,
+        render: (view, props) => renderHeaderMic(view, props),
+      });
+    } catch {
+      headerContribution = null;
+    }
+  }
+  if (!composerBeforeContribution) {
+    try {
+      draftContribution = ctx.AddSlot({
+        id: "draft",
+        at: "new-session.composer.after",
+        order: 20,
+        render: (view) => renderDraftButton(view),
+      });
+    } catch {
+      draftContribution = null;
+    }
+  }
+  if (!toolbarContribution) {
+    try {
+      languagePillContribution = ctx.AddComposerPill({
+        id: "language",
+        order: 21,
+        show: () => languagePillView(),
+      });
+    } catch {
+      languagePillContribution = null;
+    }
+  }
 
   settingsContribution = ctx.AddSettingsPage({
     id: SETTINGS_PAGE_ID,
@@ -587,6 +1027,14 @@ module.exports = plugin.defineWindow((ctx) => {
   });
 
   ctx.AddCommand({
+    id: "language",
+    title: t("commandLanguage"),
+    keywords: "voice speech tinyasr language russian english choose switch",
+    group: t("voice"),
+    run: () => cycleLanguage(),
+  });
+
+  ctx.AddCommand({
     id: "prepare",
     title: t("commandRetry"),
     keywords: "voice speech tinyasr install prepare runtime model",
@@ -598,6 +1046,9 @@ module.exports = plugin.defineWindow((ctx) => {
   I18n.Changed.Connect(() => refresh());
 
   ctx.Disposing.Connect(() => {
+    holdCtx = null;
+    stopAnimation();
+    releaseLevel();
     if (capture) {
       try {
         capture.Cancel();
