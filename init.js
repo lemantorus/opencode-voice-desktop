@@ -15,7 +15,9 @@ const SETTINGS_PAGE_ID = "settings";
 const DEFAULT_ENABLED = ["en", "ru"];
 
 const AUTO_LANGUAGE = { code: "auto", label: "Auto (detect)", short: "AUTO", native: "Auto" };
-const SETTINGS_VERSION = 3;
+const SETTINGS_VERSION = 4;
+const DEFAULT_SHORTCUT = "mod+shift+m";
+const DEFAULT_INTERACTION = "both";
 
 function languageInfo(code) {
   if (code === "auto") return AUTO_LANGUAGE;
@@ -168,6 +170,34 @@ function versionAtLeast(current, target) {
   return true;
 }
 
+function normalizeShortcut(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (!raw) return "";
+  const parts = raw.split("+").map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return "";
+  const mods = new Set(["mod", "ctrl", "control", "alt", "option", "shift", "cmd", "meta", "super"]);
+  const key = parts[parts.length - 1];
+  if (!/^(?:[a-z0-9]|f[1-9]|f1[0-2]|space|enter|tab|escape|backspace|delete|left|right|up|down|pageup|pagedown|home|end|comma|period|slash)$/.test(key)) return "";
+  const modParts = parts.slice(0, -1);
+  if (!modParts.length || !modParts.every((m) => mods.has(m))) return "";
+  const norm = modParts.map((m) => ({ control: "ctrl", option: "alt", cmd: "super", meta: "super" }[m] || m));
+  return Array.from(new Set(norm)).concat(key).join("+");
+}
+
+function formatShortcutLabel(bind, platform) {
+  const norm = normalizeShortcut(bind) || DEFAULT_SHORTCUT;
+  const parts = norm.split("+");
+  const key = parts.pop();
+  const mods = parts.map((m) => {
+    if (platform === "macos") {
+      return { mod: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧", super: "⌘" }[m] || m;
+    }
+    return { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", super: "Win" }[m] || m;
+  });
+  const k = key.length === 1 ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
+  return platform === "macos" ? mods.join("") + k : mods.concat(k).join("+");
+}
+
 function normalizeSettings(raw, preferred, migrate) {
   const stored = raw && typeof raw === "object" ? raw : {};
   const rawEnabled = Array.isArray(stored.enabled) ? stored.enabled : [];
@@ -182,7 +212,9 @@ function normalizeSettings(raw, preferred, migrate) {
   }
   if (migrate && autoAllowed) active = "auto";
   if (active === "auto" && !autoAllowed) active = enabled[0];
-  return { active, enabled, v: SETTINGS_VERSION };
+  const shortcut = normalizeShortcut(stored.shortcut) || DEFAULT_SHORTCUT;
+  const interactionMode = ["both", "toggle", "hold"].includes(stored.interactionMode) ? stored.interactionMode : DEFAULT_INTERACTION;
+  return { active, enabled, shortcut, interactionMode, v: SETTINGS_VERSION };
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -212,11 +244,13 @@ module.exports = plugin.defineWindow((ctx) => {
   /** @type {StoreValue<{ active: string, enabled: string[] }>} */
   const settingsStore = Store.Value("settings", { active: "auto", enabled: DEFAULT_ENABLED.slice(), v: SETTINGS_VERSION });
   const rawStoredSettings = settingsStore.Get() || {};
-  let settings = normalizeSettings(rawStoredSettings, preferred, rawStoredSettings.v !== SETTINGS_VERSION);
+  let settings = normalizeSettings(rawStoredSettings, preferred, !rawStoredSettings.v || rawStoredSettings.v < 2);
   if (
     rawStoredSettings.v !== SETTINGS_VERSION ||
     settings.active !== rawStoredSettings.active ||
-    settings.enabled.join(",") !== (rawStoredSettings.enabled || []).join(",")
+    settings.enabled.join(",") !== (rawStoredSettings.enabled || []).join(",") ||
+    settings.shortcut !== rawStoredSettings.shortcut ||
+    settings.interactionMode !== rawStoredSettings.interactionMode
   ) {
     settingsStore.Set(settings);
   }
@@ -242,6 +276,8 @@ module.exports = plugin.defineWindow((ctx) => {
   let rawLevel = 0;
   /** @type {any} */ let levelUnsub = null;
   const languageSearch = ctx.CreateEditor("");
+  const shortcutEditor = ctx.CreateEditor(settings.shortcut || DEFAULT_SHORTCUT);
+  let toggleCommandContribution = null;
   let downloadState = { running: false, packs: [], index: 0, totalPacks: 0, pack: "", percent: 0, bytes: 0, total: 0, overall: 0, error: "" };
   let lastProgressRefresh = 0;
   let transcribeToken = 0;
@@ -385,15 +421,71 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function shortcutLabel() {
-    return modKey;
+    return formatShortcutLabel(settings.shortcut, platform);
   }
 
   // ----- settings ------------------------------------------------------------
 
   function saveSettings(next) {
-    settings = normalizeSettings(Object.assign({}, next, { v: SETTINGS_VERSION }), preferred, false);
+    const prevShortcut = settings.shortcut;
+    settings = normalizeSettings(Object.assign({}, settings, next, { v: SETTINGS_VERSION }), preferred, false);
     settingsStore.Set(settings);
+    if (settings.shortcut !== prevShortcut) {
+      try {
+        shortcutEditor.SetText(settings.shortcut);
+      } catch {
+        // ignore
+      }
+      registerToggleCommand();
+    }
     refresh();
+  }
+
+  function applyShortcutEditor() {
+    const raw = String(shortcutEditor.Text() || "").trim();
+    const normalized = normalizeShortcut(raw);
+    if (!normalized) {
+      showError(t("shortcutInvalid"));
+      return;
+    }
+    if (normalized === settings.shortcut) {
+      try {
+        shortcutEditor.SetText(normalized);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    saveSettings({ shortcut: normalized });
+    showToast(t("voice"), t("shortcutSaved", { key: formatShortcutLabel(normalized, platform) }), "success", 3);
+  }
+
+  function registerToggleCommand() {
+    try {
+      if (toggleCommandContribution && typeof toggleCommandContribution.Withdraw === "function") {
+        toggleCommandContribution.Withdraw();
+      }
+    } catch {
+      // ignore
+    }
+    toggleCommandContribution = null;
+    try {
+      toggleCommandContribution = ctx.AddCommand({
+        id: "toggle",
+        title: t("commandToggle"),
+        description: t("commandToggleDescription"),
+        keywords: "voice speech microphone dictation tinyasr transcribe whisper record english russian",
+        group: t("voice"),
+        section: "prompt",
+        bind: settings.shortcut || DEFAULT_SHORTCUT,
+        editable: true,
+        run: () => {
+          toggleRecordingSafe();
+        },
+      });
+    } catch {
+      toggleCommandContribution = null;
+    }
   }
 
   function setLanguage(code) {
@@ -750,11 +842,29 @@ module.exports = plugin.defineWindow((ctx) => {
   function handleMicPointerDown() {
     if (uiState.mode === "transcribing") return;
     if (holdCtx) return;
-    if (capture) {
-      holdCtx = { timer: null, holdStarted: false, stopOnUp: true };
+    const mode = settings.interactionMode || "both";
+    if (mode === "toggle") {
+      holdCtx = { timer: null, holdStarted: false, stopOnUp: false, toggleOnUp: true, holdImmediate: false };
       return;
     }
-    const entry = { timer: null, holdStarted: false, stopOnUp: false };
+    if (mode === "hold") {
+      const entry = { timer: null, holdStarted: true, stopOnUp: false, toggleOnUp: false, holdImmediate: true };
+      holdCtx = entry;
+      if (capture) return;
+      startRecording("hold")
+        .then(() => {
+          if (holdCtx !== entry && capture) {
+            stopAndTranscribe("insert").catch((error) => showError(errorText(error)));
+          }
+        })
+        .catch((error) => showError(errorText(error)));
+      return;
+    }
+    if (capture) {
+      holdCtx = { timer: null, holdStarted: false, stopOnUp: true, toggleOnUp: false, holdImmediate: false };
+      return;
+    }
+    const entry = { timer: null, holdStarted: false, stopOnUp: false, toggleOnUp: false, holdImmediate: false };
     holdCtx = entry;
     try {
       entry.timer = task.delay(0.26, () => {
@@ -780,10 +890,17 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       entry.timer = null;
     }
+    if (entry.holdImmediate) {
+      if (capture) stopAndTranscribe("insert").catch((error) => showError(errorText(error)));
+      return;
+    }
+    if (entry.toggleOnUp) {
+      if (capture) stopAndTranscribe("insert").catch((error) => showError(errorText(error)));
+      else startRecording("toggle").catch((error) => showError(errorText(error)));
+      return;
+    }
     if (entry.holdStarted || entry.stopOnUp) {
-      if (capture) {
-        stopAndTranscribe().catch((error) => showError(errorText(error)));
-      }
+      if (capture) stopAndTranscribe("insert").catch((error) => showError(errorText(error)));
       return;
     }
     startRecording("toggle").catch((error) => showError(errorText(error)));
@@ -1107,7 +1224,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function renderSettings(view) {
-    return view.Memo("voice-settings", `v${version}:${languageSearch.Version()}`, () => {
+    return view.Memo("voice-settings", `v${version}:${languageSearch.Version()}:${shortcutEditor.Version()}`, () => {
       const st = engine.status;
       const enabledList = enabledLanguages();
       const installedSet = new Set(st.installedPacks || []);
@@ -1221,6 +1338,39 @@ module.exports = plugin.defineWindow((ctx) => {
                 })
               : [ui.text(t("noLanguageMatches"), { key: "voice-settings-no-match", size: 12, color: "text-weak" })]
             : [ui.text(t("searchLanguagesHint", { count: LANGUAGES.length }), { key: "voice-settings-search-hint", size: 11, color: "text-weaker", wrap: true })]),
+        ]),
+        ui.divider({ key: "voice-settings-div-shortcut" }),
+        ui.col({ key: "voice-settings-shortcut-section", gap: 10 }, [
+          ui.text(t("shortcutSection"), { size: 14, weight: "semibold", color: "text-strong" }),
+          ui.text(t("shortcutDescription", { current: shortcutLabel() }), { size: 12, color: "text-weak", wrap: true }),
+          ui.row({ key: "voice-settings-shortcut-row", gap: 8, align: "center" }, [
+            ui.field({
+              key: "voice-settings-shortcut-field",
+              editor: shortcutEditor,
+              w: 220,
+              placeholder: DEFAULT_SHORTCUT,
+              mono: true,
+              onSubmit: view.Handler(() => applyShortcutEditor()),
+            }),
+            ui.button({
+              key: "voice-settings-shortcut-apply",
+              text: t("applyShortcut"),
+              size: "small",
+              onPress: view.Handler(() => applyShortcutEditor()),
+            }),
+          ]),
+          ui.text(t("interactionMode"), { size: 13, weight: "medium", color: "text-strong", mt: 4 }),
+          ui.select({
+            key: "voice-settings-interaction-mode",
+            w: 320,
+            value: settings.interactionMode,
+            options: [
+              { value: "both", label: t("modeBoth") },
+              { value: "toggle", label: t("modeToggle") },
+              { value: "hold", label: t("modeHold") },
+            ],
+            onChange: view.Handler((event) => saveSettings({ interactionMode: event && event.value })),
+          }),
         ]),
         ui.divider({ key: "voice-settings-div-download" }),
         ui.col({ key: "voice-settings-download", gap: 8 }, [
@@ -1406,19 +1556,7 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view) => renderSettings(view),
   });
 
-  ctx.AddCommand({
-    id: "toggle",
-    title: t("commandToggle"),
-    description: t("commandToggleDescription"),
-    keywords: "voice speech microphone dictation tinyasr transcribe whisper record english russian",
-    group: t("voice"),
-    section: "prompt",
-    bind: "mod+shift+m",
-    editable: true,
-    run: () => {
-      toggleRecording().catch((error) => showError(errorText(error)));
-    },
-  });
+  registerToggleCommand();
 
   ctx.AddCommand({
     id: "settings",
@@ -1453,6 +1591,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // Keep localized chrome in sync with the app language and language search input.
   I18n.Changed.Connect(() => refresh());
   languageSearch.Changed.Connect(() => refresh());
+  shortcutEditor.Changed.Connect(() => refresh());
 
   ctx.Disposing.Connect(() => {
     holdCtx = null;

@@ -5,7 +5,7 @@
 
 Local speech-to-text dictation for **OpenCode Desktop**, powered by [TinyASR](https://github.com/dkaraush/tinyasr).
 
-A minimalist microphone icon lives right in the composer toolbar. **Click** it to start recording and click again to stop; **hold** it to talk and release to transcribe. While recording, a mobile-style bar appears above the composer with a live animated dotted waveform, elapsed timer, cancel and stop buttons. The transcribed text is inserted at the cursor in the active prompt.
+A minimalist microphone icon lives right in the composer toolbar. **Click** it to start recording and click again to stop; **hold** it to talk and release to transcribe. While recording, a compact dark pill appears above the composer with a braided dot-matrix waveform, a **cancel ×**, **stop ■** (inserts into the prompt) and white **send ↑** (transcribes and submits) button. The keyboard shortcut and microphone button behavior are configurable in Settings → Voice Input.
 
 No cloud, no API keys, no audio leaves your machine.
 
@@ -25,7 +25,7 @@ No cloud, no API keys, no audio leaves your machine.
 - **73 languages, 38 TinyASR model packs** — add languages from a searchable picker (type `Russ`, `Span`, `Chin`…), remove them with a click on a chip (`Russian ×`), and see the download size for missing model packs. **Download all** shows the total size, lists packs to be fetched from Hugging Face (TinyASR) and renders a live progress bar. Models are shared by all languages in a pack and stored locally.
 - **Auto (detect) with mixed-language speech** — in Auto mode every enabled language is transcribed and native-script words are merged by timestamp, so Russian + English (or other script pairs) can be mixed inside one recording. Pin a single language from Settings or **Voice: Switch language**.
 - **Settings → Voice Input** — active language, enable/disable languages, engine status and **Prepare / retry**.
-- **Command palette & shortcut** — `Ctrl+Shift+M` (`⌘⇧M` on macOS), **Voice: Start / stop dictation**, **Voice: Switch language**, **Voice: Prepare TinyASR**, and **Voice: Settings**.
+- **Configurable shortcut & button modes** — Settings → Voice Input has a keyboard shortcut field (default `mod+shift+m` → `Ctrl+Shift+M` / `⌘⇧M`) with validation and Apply, plus **Microphone button behavior**: *Hold or click (both)*, *Click to start/stop*, or *Push to talk (hold while speaking)*. The command palette has **Voice: Start / stop dictation**, **Voice: Switch language**, **Voice: Prepare TinyASR**, and **Voice: Settings**.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in the plugin's data directory, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
 - **Survives OpenCode updates** — a normal OpenCode Desktop GUI plugin (contract `1.22`) using only documented extension APIs (`composer.toolbar`, `composer.before`, `AddSettingsPage`, `AddCommand`, `Audio`, `Composer`, `Process`). No patching of OpenCode.
 
@@ -73,7 +73,7 @@ First-time preparation takes 10–60 seconds; later starts take about a second. 
 
 | Action | How |
 |---|---|
-| Start / stop recording (toggle) | Click the mic icon in the composer toolbar, or `Ctrl+Shift+M` (`⌘⇧M`) |
+| Start / stop recording (toggle) | Click the mic icon in the composer toolbar, or the configurable shortcut (default `Ctrl+Shift+M` / `⌘⇧M`) |
 | Hold to talk | Press and hold the mic icon for ~0.25 s, speak, release |
 | Cancel recording | Click `×` on the recording bar |
 | Stop and transcribe | Click the stop button on the recording bar, release a hold, or toggle |
