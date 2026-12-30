@@ -81,5 +81,6 @@
   "shortcutRecorderLabel": "Запись комбинации клавиш",
   "shortcutRecorderHelp": "Нажмите на поле, затем зажмите нужную комбинацию для диктовки. Enter — сохранить, Esc — отмена.",
   "shortcutCaptureHelp": "Нажимайте клавиши — комбинация появится выше. Enter сохраняет, Esc отменяет.",
-  "shortcutModifierHint": "Модификатор зажат…"
+  "shortcutModifierHint": "Модификатор зажат…",
+  "transcribingProgress": "Распознавание"
 }

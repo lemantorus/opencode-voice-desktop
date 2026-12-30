@@ -81,5 +81,6 @@
   "shortcutRecorderLabel": "Shortcut recorder",
   "shortcutRecorderHelp": "Click, then press the key combination you want to use for dictation. Press Enter to save, Esc to cancel.",
   "shortcutCaptureHelp": "Press the keys now — the combination appears above. Enter saves, Esc cancels.",
-  "shortcutModifierHint": "Modifier held…"
+  "shortcutModifierHint": "Modifier held…",
+  "transcribingProgress": "Transcribing"
 }

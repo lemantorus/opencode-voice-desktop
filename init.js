@@ -1308,22 +1308,30 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function renderRecordingBar(view) {
     const transcribing = currentMode() === "transcribing";
-    const waveNode = supportsModernSlots
-      ? ui.canvas({
-          key: "voice-wave-canvas",
-          w: 340,
-          h: 44,
-          viewBox: [340, 44],
-          shapes: buildBraidedWave(Date.now() / 1000, levelValue, transcribing),
-        })
-      : ui.text(waveformText(animTick, levelValue, transcribing ? "transcribing" : "recording", 26), {
-          key: "voice-wave-fallback",
-          size: 18,
-          lineHeight: 18,
-          mono: true,
-          color: transcribing ? "text-weak" : "text-strong",
+    const waveNode = transcribing
+      ? ui.text(`${t("transcribingProgress")}${".".repeat(1 + (Math.floor(animTick / 6) % 3))}`, {
+          key: "voice-transcribing-text",
+          size: 15,
+          weight: "medium",
+          color: "text-strong",
           noWrap: true,
-        });
+        })
+      : supportsModernSlots
+        ? ui.canvas({
+            key: "voice-wave-canvas",
+            w: 340,
+            h: 44,
+            viewBox: [340, 44],
+            shapes: buildBraidedWave(Date.now() / 1000, levelValue, false),
+          })
+        : ui.text(waveformText(animTick, levelValue, "recording", 26), {
+            key: "voice-wave-fallback",
+            size: 18,
+            lineHeight: 18,
+            mono: true,
+            color: "text-strong",
+            noWrap: true,
+          });
     return ui.row(
       { key: "voice-mobile-bar", w: "full", h: 56, align: "center", gap: 10, px: 10, py: 0, fill: "#1e1e1e", border: "#303036", borderWidth: 1, radius: 9999 },
       [

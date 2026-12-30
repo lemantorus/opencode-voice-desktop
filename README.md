@@ -9,9 +9,13 @@ A minimalist microphone icon lives right in the composer toolbar. **Click** it t
 
 No cloud, no API keys, no audio leaves your machine.
 
+![Voice Input demo — idle composer, recording with braided waveform, Transcribing…, transcript inserted](docs/demo.gif)
+
 ![Mic icon in the OpenCode Desktop composer toolbar](docs/screenshots/composer-idle.png)
 
-![Mobile-style recording bar with animated waveform](docs/screenshots/composer-recording.png)
+![Recording pill with braided dot-matrix waveform](docs/screenshots/composer-recording.png)
+
+![Transcribing state — waveform is replaced with Transcribing…](docs/screenshots/composer-transcribing.png)
 
 ## Features
 
@@ -20,11 +24,11 @@ No cloud, no API keys, no audio leaves your machine.
 - **Two interaction modes on the same icon**
   - **Click / toggle** — click to start a continuous recording, click again (or press the shortcut) to stop, transcribe and insert.
   - **Hold to talk** — press and hold the mic icon for ~0.25 s, speak while holding, release to stop and transcribe.
-- **Braided audio-reactive waveform** — a compact dark pill above the composer with circular **cancel ×**, **stop ■** (inserts transcript into the prompt) and white **send ↑** (transcribes and submits the message) buttons. The center is a canvas rendering of 5 braided sine waves (including mirrored pairs) on a dot-matrix grid (4.5 px spacing, 1–1.25 px white round dots) with a spindle envelope and edge fade; it is driven by the host microphone RMS (`AudioCaptureHandle.Level`, full-scale 0–1; calibrated noise floor ≈0.0009 and speech ceiling ≈0.0115 with fast attack 0.38 / release 0.09, holding peaks between 20 Hz level events): silence collapses to a thin dim line with a tiny shimmer, speech expands the waves across most of the canvas height and brightens them.
+- **Braided audio-reactive waveform** — a compact dark pill above the composer (same width as the input, shorter in height) with circular **cancel ×**, **stop ■** (inserts transcript into the prompt) and white **send ↑** (transcribes and submits the message) buttons. When you stop (second shortcut press or ■/↑), the dot-matrix disappears and the center shows **Transcribing…** with animated dots while TinyASR works; the buttons dim until the transcript is inserted and the pill closes. The center is a canvas rendering of 5 braided sine waves (including mirrored pairs) on a dot-matrix grid (4.5 px spacing, 1–1.25 px white round dots) with a spindle envelope and edge fade; it is driven by the host microphone RMS (`AudioCaptureHandle.Level`, full-scale 0–1; calibrated noise floor ≈0.0009 and speech ceiling ≈0.0115 with fast attack 0.38 / release 0.09, holding peaks between 20 Hz level events): silence collapses to a thin dim line with a tiny shimmer, speech expands the waves across most of the canvas height and brightens them.
 - **Local TinyASR** — quantized int4 `en-ru-uk` model, CPU only, roughly 30× realtime on a laptop CPU. No GPU required.
 - **73 languages, 38 TinyASR model packs** — add languages from a searchable picker (type `Russ`, `Span`, `Chin`…), remove them with a click on a chip (`Russian ×`), and see the download size for missing model packs. **Download all** shows the total size, lists packs to be fetched from Hugging Face (TinyASR) and renders a live progress bar. Models are shared by all languages in a pack and stored locally.
 - **Auto (detect) with mixed-language speech** — in Auto mode every enabled language is transcribed and native-script words are merged by timestamp, so Russian + English (or other script pairs) can be mixed inside one recording. Pin a single language from Settings or **Voice: Switch language**.
-- **Settings → Voice Input** — active language, enable/disable languages, engine status and **Prepare / retry**.
+- **Settings → Voice Input** — active language, enable/disable languages, language model download progress, shortcut recorder, microphone button mode, engine status and **Prepare / retry**.
 - **Shortcut recorder & button modes** — Settings → Voice Input shows the current keyboard shortcut (default `mod+shift+m` → `Ctrl+Shift+M`); click the field, press your combination (for example `Alt+M` or `Ctrl+Alt+V`) and press **Enter** to save (Esc cancels). The recorder shows modifier previews live and validates the combination. **Microphone button behavior** can be *Hold or click (both)*, *Click to start/stop*, or *Push to talk (hold while speaking)*. The command palette has **Voice: Start / stop dictation**, **Voice: Switch language**, **Voice: Prepare TinyASR**, and **Voice: Settings**.
 - **Self-contained runtime** — first run creates an isolated Python 3.12 environment in the plugin's data directory, installs `tinyasr` there and downloads the ~33 MB model. No global `pip install`, no files written to your project.
 - **Survives OpenCode updates** — a normal OpenCode Desktop GUI plugin (contract `1.22`) using only documented extension APIs (`composer.toolbar`, `composer.before`, `AddSettingsPage`, `AddCommand`, `Audio`, `Composer`, `Process`). No patching of OpenCode.
